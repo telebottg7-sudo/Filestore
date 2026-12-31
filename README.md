@@ -192,3 +192,76 @@ Set `DATABASE_ECO_MODE=false` to restore the original polling cadence. Use one s
 instance per bot token (wake signals are in-process). Monitor `/health` for eco mode and local
 runtime storage. This endpoint performs no PostgreSQL query. Actual Neon usage depends on
 traffic, pending work, maintenance activity and compute sizing; no fixed savings are guaranteed.
+
+## PostgreSQL disaster recovery (Telegram backup + standby)
+
+Backups are opt-in. Add the existing Main Bot as an administrator of a **private** Telegram
+channel with permission to post documents (and optionally delete messages). Configure:
+
+```env
+DATABASE_ACTIVE=primary
+BACKUP_CHAT_ID=-1001234567890
+BACKUP_ENCRYPTION_KEY=<64 hexadecimal characters>
+DATABASE_BACKUP_INTERVAL_HOURS=24
+STANDBY_DATABASE_URL=postgresql://.../neondb?sslmode=require
+```
+
+Generate the separate backup key using
+`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+Keep it securely outside the database; loss of this key makes encrypted backups unrecoverable.
+Keep the existing `TOKEN_ENCRYPTION_KEY` too if explicitly configured (it decrypts saved bot
+tokens). Never put either key or database URLs in GitHub source or Telegram.
+
+Install compatible `pg_dump` and `pg_restore` executables on the host (prefer the same client and server major versions on both primary and standby; pg_dump cannot read a newer server). If your hosting buildpack lacks those
+tools, explicitly choose the optional `Dockerfile.backup` (defaults to PostgreSQL 18 clients; set build argument POSTGRES_CLIENT_MAJOR to match your database, e.g. 16 or 17).
+Prefer direct PostgreSQL URLs: `DATABASE_BACKUP_URL` for the primary and
+`STANDBY_DATABASE_DIRECT_URL` for standby when the normal app uses pooler endpoints.
+The direct URLs must match their respective databases. When connecting to non-TLS local
+Postgres, explicitly include `sslmode=disable`.
+
+The service takes a transaction-consistent compressed custom archive, encrypts it with
+AES-256-GCM, uploads 16 MiB parts and posts a signed JSON manifest only after all parts upload.
+The archive limit is 1 GiB; sufficient temporary disk space for the dump plus encrypted copy
+is required. The manifest validates ordered chunk IDs, sizes and SHA-256 checksums before
+decryption; wrong keys and corrupted backups fail before database restoration.
+The first configured startup attempts a backup if the local catalog has no recent snapshot;
+subsequent backups run at UTC-aligned interval boundaries (daily by default). A quota outage
+cannot produce a new backup. The last completed manifest is your recovery point.
+
+Owner-only private chat commands: `/database`, `/dbstatus`, `/backup`,
+`/restore` (reply to the manifest to inspect), `/restore CONFIRM` (reply to the same
+manifest to restore into a fresh standby), `/dbswitch` (manual activation instructions).
+These commands run without querying the primary for authorization; platform owners are
+defined by ADMIN_IDS. The running bot is not guaranteed to start if the active DB is down.
+
+Recovery also works without a running bot. Download the manifest JSON from Telegram, or
+save its Telegram file ID from the /backup result. Stop any FileStore app that might be
+using the standby database. With the original key and bot token available to the CLI, use:
+
+```bash
+npm run db:status
+npm run db:backup
+npm run db:restore -- /path/to/filestore-....manifest.json CONFIRM
+# Or use the Telegram manifest file ID instead of the local JSON path.
+```
+
+Restoration authenticates the snapshot, refuses the primary or any nonempty standby,
+runs pg_restore in one transaction and writes a recovery marker only after checking
+the FileStore schema. If recovery fails, do not activate; provision another empty
+standby if needed. A failed restore is never automatically retried against the primary.
+Take one last fresh backup before switching if the primary is still available.
+
+To activate a successfully restored standby, stop the old deployment, set
+`DATABASE_ACTIVE=standby` in the hosting environment, and restart. Startup refuses
+an unmarked standby. This is **manual failover**, not live replication or automatic switching.
+Do not revert to the old primary without reconciling changes and creating a safe new
+recovery point. Payments, wallet balances, deliveries and broadcast state after the snapshot
+may be missing or inconsistent; reconcile these before serving users. Observe Telegram's
+single-instance rule. Recovery uses the same encryption key for stored bot credentials.
+
+A local JSON catalog retains five snapshot records at `DATABASE_BACKUP_CATALOG`.
+The bot attempts to delete retired snapshots, but Telegram may reject deletion of old
+messages; if the catalog is lost on ephemeral hosting, old backups also remain in the channel.
+Retain the manifests and manually remove obsolete snapshots as needed. Neither the catalog
+nor local runtime SQLite is required to recover a Telegram manifest. All critical data
+continues to reside in PostgreSQL; SQLite runtime storage is not a financial-data replica.

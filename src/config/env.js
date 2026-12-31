@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { selectDatabase } from '../database/backup-config.js';
 import { normalizeSecret } from '../utils/validation.js';
 
 const envSchema = z.object({
@@ -24,7 +25,8 @@ function parseAdminIds(value) {
 }
 
 export function loadConfig(source = process.env) {
-  const result = envSchema.safeParse(source);
+  const selected = selectDatabase(source);
+  const result = envSchema.safeParse({ ...source, DATABASE_URL: selected.databaseUrl });
   if (!result.success) {
     const details = result.error.issues.map((issue) => `- ${issue.path.join('.') || 'config'}: ${issue.message}`).join('\n');
     throw new Error(`Invalid FileStore configuration:\n${details}`);
@@ -42,6 +44,7 @@ export function loadConfig(source = process.env) {
     mainBotToken,
     deliveryBotToken: normalizeSecret(value.DELIVERY_BOT_TOKEN),
     databaseUrl: value.DATABASE_URL,
+    activeDatabase: selected.activeDatabase,
     tokenEncryptionKey: normalizeSecret(value.TOKEN_ENCRYPTION_KEY),
     adminIds: Object.freeze(adminIds),
   });
@@ -52,12 +55,13 @@ const databaseOnlySchema = z.object({
 });
 
 export function loadDatabaseConfig(source = process.env) {
-  const result = databaseOnlySchema.safeParse(source);
+  const selected = selectDatabase(source);
+  const result = databaseOnlySchema.safeParse({ ...source, DATABASE_URL: selected.databaseUrl });
   if (!result.success) {
     const details = result.error.issues.map((issue) => `- ${issue.path.join('.') || 'config'}: ${issue.message}`).join('\n');
     throw new Error(`Invalid FileStore database configuration:\n${details}`);
   }
-  return Object.freeze({ databaseUrl: result.data.DATABASE_URL });
+  return Object.freeze({ databaseUrl: result.data.DATABASE_URL, activeDatabase: selected.activeDatabase });
 }
 
 export function loadRuntimeConfig(source = process.env) {
@@ -71,9 +75,11 @@ export function loadRuntimeConfig(source = process.env) {
     return Object.freeze({ ...strict, port, appUrl, ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath, previewMode: false, missingEnv: Object.freeze([]) });
   } catch {
     const mainBotToken = normalizeSecret(source.MAIN_BOT_TOKEN);
+    let selected = { databaseUrl:'', activeDatabase:'invalid' };
+    try { selected = selectDatabase(source); } catch {}
     const missingEnv = [];
     if (!mainBotToken) missingEnv.push('MAIN_BOT_TOKEN');
-    if (!String(source.DATABASE_URL ?? '').trim()) missingEnv.push('DATABASE_URL');
+    if (!selected.databaseUrl) missingEnv.push(selected.activeDatabase==='standby'?'STANDBY_DATABASE_URL':'DATABASE_URL');
     if (!String(source.ADMIN_IDS ?? '').trim()) missingEnv.push('ADMIN_IDS');
     const nodeEnv = ['development', 'test', 'production'].includes(source.NODE_ENV) ? source.NODE_ENV : 'development';
     const logLevel = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'].includes(source.LOG_LEVEL) ? source.LOG_LEVEL : 'info';
@@ -87,7 +93,8 @@ export function loadRuntimeConfig(source = process.env) {
       ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath,
       mainBotToken,
       deliveryBotToken: normalizeSecret(source.DELIVERY_BOT_TOKEN),
-      databaseUrl: String(source.DATABASE_URL ?? '').trim(),
+      databaseUrl: selected.databaseUrl,
+      activeDatabase: selected.activeDatabase,
       tokenEncryptionKey: normalizeSecret(source.TOKEN_ENCRYPTION_KEY),
       adminIds: Object.freeze(adminIds),
       previewMode: true,

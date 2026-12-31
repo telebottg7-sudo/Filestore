@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createDatabasePool, closeDatabasePool } from './pool.js';
+import { requireRestoredStandby } from './backup-postgres.js';
 import { loadDatabaseConfig } from '../config/env.js';
 
 const MIGRATIONS_DIR = path.dirname(fileURLToPath(import.meta.url)) + '/migrations';
@@ -71,6 +72,7 @@ async function main() {
   const config = loadDatabaseConfig();
   const pool = createDatabasePool(config);
   try {
+    if (config.activeDatabase === 'standby') await requireRestoredStandby(pool);
     const result = await runMigrations(pool);
     console.info(`[FileStore] Migrations complete. Found ${result.discovered}; newly applied ${result.applied}.`);
   } finally {

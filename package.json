@@ -14,7 +14,10 @@
     "lint": "npm run check",
     "test": "node --test",
     "check": "find src -name '*.js' -print0 | xargs -0 -n1 node --check",
-    "migrate": "node src/database/migrate.js"
+    "migrate": "node src/database/migrate.js",
+    "db:backup": "node src/database/backup-cli.js backup",
+    "db:restore": "node src/database/backup-cli.js restore",
+    "db:status": "node src/database/backup-cli.js status"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

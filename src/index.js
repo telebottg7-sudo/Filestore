@@ -2,6 +2,8 @@ import { loadRuntimeConfig } from './config/env.js';
 import { createLogger } from './logger.js';
 import { createDatabasePool, activateMockDatabasePool, closeDatabasePool } from './database/pool.js';
 import { runMigrations } from './database/migrate.js';
+import { createBackupService } from './database/backup-service.js';
+import { requireRestoredStandby } from './database/backup-postgres.js';
 import { resolveTokenEncryptionKey } from './security/token-encryption.js';
 import { createMainBot, MAIN_BOT_MENU_COMMANDS } from './bot/main.js';
 import { createDeliveryBotManager } from './delivery/manager.js';
@@ -18,6 +20,7 @@ let deliveryManager;
 let checkpointCleanupWorker;
 let paymentRecoveryWorker;
 let paymentSessionExpiryWorker;
+let backupService;
 
 function sanitizeErrorMessage(error) {
   return String(error?.message || error || 'Unknown error')
@@ -65,6 +68,7 @@ async function main() {
   let pool = createDatabasePool(config);
   if (!pool.isMock) {
     try {
+      if (config.activeDatabase === 'standby') await requireRestoredStandby(pool);
       await verifyDatabaseSchema(pool);
       runtimeState.database = 'connected';
       runtimeState.databaseError = null;
@@ -85,7 +89,8 @@ async function main() {
     try {
       deliveryManager = createDeliveryBotManager(effectiveConfig, logger, pool);
       checkpointCleanupWorker = startCheckpointSessionCleanup(pool, logger);
-      mainBot = createMainBot({ ...effectiveConfig, deliveryManager }, logger, pool);
+      backupService = createBackupService(process.env, logger);
+      mainBot = createMainBot({ ...effectiveConfig, deliveryManager, backupService }, logger, pool);
       effectiveConfig.notifyTelegram = mainBot.telegram;
       Object.freeze(effectiveConfig);
       runtimeState.config = effectiveConfig;
@@ -105,6 +110,7 @@ async function main() {
       runtimeState.botUsername = botInfo?.username ?? null;
       deliveryManager.setMainBotUsername?.(runtimeState.botUsername);
       logger.info({ nodeEnv: config.nodeEnv, adminCount: config.adminIds.length, username: runtimeState.botUsername }, 'FileStore Main Bot started');
+      backupService.start(mainBot.telegram);
       void mainBot.telegram.setMyCommands([...MAIN_BOT_MENU_COMMANDS]).catch(() => {});
     } catch (error) {
       const safeMessage = sanitizeErrorMessage(error);
@@ -135,6 +141,7 @@ async function shutdown(signal) {
   if (shutdownStarted) return;
   shutdownStarted = true;
   console.info('[FileStore] Shutdown requested:', signal);
+  try { backupService?.stop(); } catch {}
   try { checkpointCleanupWorker?.stop(); } catch {}
   try { paymentRecoveryWorker?.stop(); } catch {}
   try { paymentSessionExpiryWorker?.stop(); } catch {}

@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+data
+node_modules
+tmp
+logs
+*.dump
+*.enc
+*.manifest.json

@@ -1,0 +1,50 @@
+const value = (source, key) => String(source[key] ?? '').trim();
+
+export function databaseIdentity(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('Invalid PostgreSQL connection URL.'); }
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || !url.pathname || url.pathname === '/') {
+    throw new Error('Invalid PostgreSQL connection URL.');
+  }
+  // Neon direct and pooled endpoints refer to the same database.
+  const host = url.hostname.toLowerCase().replace(/-pooler(?=\.)/, '');
+  return host + ':' + (url.port || '5432') + '/' + decodeURIComponent(url.pathname.slice(1));
+}
+
+export function selectDatabase(source = process.env) {
+  const activeDatabase = (value(source, 'DATABASE_ACTIVE') || 'primary').toLowerCase();
+  if (!['primary', 'standby'].includes(activeDatabase)) throw new Error('DATABASE_ACTIVE must be primary or standby.');
+  const primaryUrl = value(source, 'DATABASE_URL');
+  const standbyUrl = value(source, 'STANDBY_DATABASE_URL');
+  if (standbyUrl && primaryUrl && databaseIdentity(primaryUrl) === databaseIdentity(standbyUrl)) {
+    throw new Error('Primary and standby databases must be different.');
+  }
+  const databaseUrl = activeDatabase === 'standby' ? standbyUrl : primaryUrl;
+  if (activeDatabase === 'standby' && !databaseUrl) throw new Error('STANDBY_DATABASE_URL is required in standby mode.');
+  return { activeDatabase, databaseUrl, primaryUrl, standbyUrl };
+}
+
+export function parseBackupKey(raw) {
+  const key = String(raw ?? '').trim();
+  if (!/^[a-f0-9]{64}$/i.test(key)) throw new Error('BACKUP_ENCRYPTION_KEY must be exactly 64 hexadecimal characters.');
+  return Buffer.from(key, 'hex');
+}
+
+export function loadBackupConfig(source = process.env) {
+  const db = selectDatabase(source);
+  const chatId = value(source, 'BACKUP_CHAT_ID');
+  const keyText = value(source, 'BACKUP_ENCRYPTION_KEY');
+  if (chatId && !/^-100\d+$/.test(chatId)) throw new Error('BACKUP_CHAT_ID must be a private Telegram channel ID.');
+  const key = keyText ? parseBackupKey(keyText) : null;
+  if (chatId && !key) throw new Error('BACKUP_ENCRYPTION_KEY is required for Telegram backup.');
+  const backupUrl = (db.activeDatabase === 'standby' ? value(source, 'STANDBY_DATABASE_DIRECT_URL') : value(source, 'DATABASE_BACKUP_URL')) || db.databaseUrl;
+  const restoreUrl = value(source, 'STANDBY_DATABASE_DIRECT_URL') || db.standbyUrl;
+  if (backupUrl && db.databaseUrl && databaseIdentity(backupUrl) !== databaseIdentity(db.databaseUrl)) throw new Error('Backup URL does not match the active database.');
+  if (restoreUrl && (!db.standbyUrl || databaseIdentity(restoreUrl) !== databaseIdentity(db.standbyUrl))) throw new Error('Standby direct URL does not match STANDBY_DATABASE_URL.');
+  const configuredHours = Number(value(source, 'DATABASE_BACKUP_INTERVAL_HOURS') || 24);
+  if (!Number.isInteger(configuredHours) || configuredHours < 1 || configuredHours > 168) throw new Error('DATABASE_BACKUP_INTERVAL_HOURS must be an integer from 1 to 168.');
+  return { ...db, enabled: Boolean(chatId && key), chatId, key, backupUrl, restoreUrl,
+    intervalMs: configuredHours * 3_600_000,
+    catalogPath: value(source, 'DATABASE_BACKUP_CATALOG') || './data/database-backups.json',
+  };
+}

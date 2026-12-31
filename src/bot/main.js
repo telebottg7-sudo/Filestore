@@ -1,4 +1,5 @@
 import { Telegraf } from 'telegraf';
+import { registerDatabaseCommands } from '../database/backup-commands.js';
 import { isAdmin } from './admin-guard.js';
 import { createAdminCommandRouter } from './admin-router.js';
 import { escapeHtml } from './telegram-utils.js';
@@ -29,6 +30,7 @@ export const MAIN_BOT_MENU_COMMANDS = Object.freeze([
 
 export function createMainBot(config, logger, pool) {
   const bot = new Telegraf(config.mainBotToken);
+  if (config.backupService) registerDatabaseCommands(bot, config, config.backupService);
   bot.use(async (ctx, next) => {
     if (ctx.chat?.type && ctx.chat.type !== 'private' && !isAdmin(ctx.from?.id, config.adminIds)) {
       return;
