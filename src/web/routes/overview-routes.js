@@ -1,3 +1,4 @@
+import { loadCreatorOverviewData, mergeCreatorActivity } from './creator-overview-data.js';
 import { cached, cacheDeletePrefix } from '../../utils/cache.js';
 // Creator and owner dashboard overview API routes.
 export async function handleOverviewRoutes({ res, method, pathname, auth, ownerScope, pool, state, parsedUrl, sendJson, listShareLinks, listPaidFileLinks, listPaidBatchLinks, listShortenerProviders, listStorageChannels, listForceSubChannels, getCreatorWalletSummary, listPremiumPlans, getShareableBotUsername, getGlobalCheckpointEnabled, getCreatorSettings, getForceSubGlobal, listWithdrawalRequests, getAdminDashboardStats, normalizeOwnerStats, MIN_WITHDRAWAL_INR_MINOR }) {
@@ -29,6 +30,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           ownerRawDash,
           ownerPendingWds,
           ownerBotTotalRes,
+          creatorData,
         ] = await Promise.all([
           listShareLinks(pool, { limit: 6, offset: 0, ownerId: ownerScope }),
           pool.query(ownerScope===null?
@@ -49,7 +51,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
                 `SELECT TO_CHAR(DATE(opened_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
                         COUNT(*)::int AS opens
                  FROM link_open_events
-                 WHERE opened_at >= NOW() - ($1::int * INTERVAL '1 day')
+                 WHERE opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($1::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')
                  GROUP BY 1`,
                 [statsDays],
               ).catch(() => ({ rows: [] }))
@@ -65,7 +67,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
                         COUNT(*)::int AS opens
                  FROM link_open_events e
                  JOIN my_links ml ON ml.kind = e.link_kind AND ml.id = e.link_id
-                 WHERE e.opened_at >= NOW() - ($2::int * INTERVAL '1 day')
+                 WHERE e.opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($2::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')
                  GROUP BY 1`,
                 [ownerScope, statsDays],
               ).catch(() => ({ rows: [] })),
@@ -73,7 +75,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
             ? pool.query(
                 `SELECT COUNT(*)::int AS total_opens, COUNT(DISTINCT viewer_telegram_id)::int AS unique_viewers
                  FROM link_open_events
-                 WHERE opened_at >= NOW() - ($1::int * INTERVAL '1 day')`,
+                 WHERE opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($1::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')`,
                 [statsDays],
               ).catch(() => ({ rows: [] }))
             : pool.query(
@@ -87,7 +89,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
                  SELECT COUNT(*)::int AS total_opens, COUNT(DISTINCT e.viewer_telegram_id)::int AS unique_viewers
                  FROM link_open_events e
                  JOIN my_links ml ON ml.kind = e.link_kind AND ml.id = e.link_id
-                 WHERE e.opened_at >= NOW() - ($2::int * INTERVAL '1 day')`,
+                 WHERE e.opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($2::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')`,
                 [ownerScope, statsDays],
               ).catch(() => ({ rows: [] })),
           pool.query(
@@ -95,7 +97,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
                     COALESCE(SUM(amount_minor), 0)::bigint AS earnings_minor
              FROM wallet_ledger
              WHERE user_telegram_id = $1 AND entry_type = 'sale_credit' AND currency = 'INR'
-               AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+               AND created_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($2::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')
              GROUP BY 1`,
             [auth.userId, statsDays],
           ).catch(() => ({ rows: [] })),
@@ -114,6 +116,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           auth.isOwner ? getAdminDashboardStats(pool) : Promise.resolve(null),
           auth.isOwner ? listWithdrawalRequests(pool, { status: 'pending', limit: 1, offset: 0 }) : Promise.resolve(null),
           auth.isOwner ? pool.query('SELECT COUNT(*)::int AS total FROM delivery_bots') : Promise.resolve(null),
+          auth.isOwner?Promise.resolve(null):loadCreatorOverviewData(pool,auth.userId),
         ]);
   
         const opensByDay = new Map((opensSeriesRes.rows || []).map((r) => [r.day, Number(r.opens || 0)]));
@@ -131,7 +134,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           });
         }
   
-        const recentActivity = [
+        const recentActivity = auth.isOwner ? [
           ...(recentFilesRes.rows || []).map((f) => ({
             kind: 'file',
             title: 'File Indexed',
@@ -164,7 +167,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
         ]
           .filter((item) => item.createdAt)
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-          .slice(0, 5);
+          .slice(0, 5) : mergeCreatorActivity({files:recentFilesRes.rows,shareLinks:shareLinksRes.rows,paidLinks:creatorData?.paidLinks,ledger:walletSummary.recentLedger,withdrawals:walletSummary.recentWithdrawals});
   
         const ownBots = ownBotsRows.rows || [];
         const primaryOwnBot = ownBots.find((b) => b.role === 'primary' && b.is_enabled) || ownBots.find((b) => b.is_enabled) || null;
@@ -206,7 +209,11 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
             activeStorageChannels: storageChannels.filter((c) => c.is_enabled).length,
             forceSubChannels: forceSubChannels.length,
             plans: creatorPlans.length,
+            activePlans:creatorPlans.filter(p=>p.is_enabled).length,
+            activeForceSubChannels:forceSubChannels.filter(ch=>ch.is_enabled).length,
             ownDeliveryBots: ownBots.length,
+            botUsers:creatorData?.botUsers??null,
+            activePremium:creatorData?.activePremium??null,
           },
           toggles: {
             checkpointEnabled,
@@ -218,6 +225,8 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
             totalEarnedMinor: Number(inr.total_earned_minor ?? 0),
             totalWithdrawnMinor: Number(inr.total_withdrawn_minor ?? 0),
             xtrEarnedMinor: Number(xtr.total_earned_minor ?? 0),
+            xtrAvailableMinor:Number(xtr.available_minor??0),
+            xtrLockedMinor:Number(xtr.locked_minor??0),
             upiId: walletSummary.settings?.payout_upi_id ?? null,
             minWithdrawalMinor: MIN_WITHDRAWAL_INR_MINOR,
           },

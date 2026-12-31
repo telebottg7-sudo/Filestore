@@ -788,357 +788,63 @@ function renderOverview() {
   }
 
   if(d.isOwner&&d.ownerSummary)return renderOwnerOverview(d);
-  const totalLinks = (d.counts.shareLinks || 0) + (d.counts.paidLinks || 0);
-  const displayName = state.user.firstName || state.user.username || `User ${state.user.userId}`;
-  const availableMinor = Number(d.wallet.availableMinor || 0);
-  const minWithdrawalMinor = Number(d.wallet.minWithdrawalMinor || 100);
-  const canWithdraw = availableMinor >= minWithdrawalMinor && Boolean(d.wallet.upiId);
-  const walletReadinessText = canWithdraw
-    ? 'Ready to withdraw'
-    : !d.wallet.upiId
-      ? 'Set payout UPI ID to withdraw'
-      : `Min ${formatInrHero(minWithdrawalMinor)} required`;
+  return renderCreatorStudio(d);
+}
 
-  const ovStats = d.overviewStats || { days: state.filters.overviewDays, totalOpens: 0, uniqueViewers: 0, series: [] };
-  const recentActivity = Array.isArray(d.recentActivity) ? d.recentActivity : [];
-  const allConfigured = d.counts.storageChannels > 0 && d.wallet.upiId;
-
-  const ownerRow = d.ownerSummary
-    ? `
-      <div class="surface">
-        <div class="surface-header">
-          <div class="surface-title">Platform Summary</div>
-          <div class="page-actions">
-            <button type="button" class="btn btn-sm" data-nav="owner_bots">All Delivery Bots (${Number(d.ownerSummary.totalDeliveryBots ?? 0)})</button>
-            <button type="button" class="btn btn-sm btn-primary" data-nav="owner_withdrawals">Withdrawals (${d.ownerSummary.pendingWithdrawals})</button>
-          </div>
-        </div>
-        <div class="surface-body">
-          <div class="kpi-grid" style="margin-bottom:0;">
-            <div class="kpi-cell">
-              <div class="kpi-label">Tracked Users</div>
-              <div class="kpi-value num">${d.ownerSummary.trackedUsers}</div>
-            </div>
-            <div class="kpi-cell">
-              <div class="kpi-label">Active Premium</div>
-              <div class="kpi-value num">${d.ownerSummary.activePremium}</div>
-            </div>
-            <div class="kpi-cell">
-              <div class="kpi-label">Applied Payments</div>
-              <div class="kpi-value num">${d.ownerSummary.paymentsApplied}</div>
-            </div>
-            <div class="kpi-cell">
-              <div class="kpi-label">Revenue</div>
-              <div class="kpi-value num" style="font-size:16px;">${esc(formatRevenue(d.ownerSummary.revenueByCurrency))}</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `
-    : '';
-
-  const activityMeta = (item) => {
-    if (item.kind === 'earning') return { badge: 'icon-badge-ok', icon: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4 4 0 0 0 0-8"/></svg>' };
-    if (item.kind === 'withdrawal') return { badge: 'icon-badge-info', icon: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11M8 14v3M12 14v3M16 14v3"/></svg>' };
-    if (item.kind === 'link') return { badge: 'icon-badge-teal', icon: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' };
-    return { badge: 'icon-badge-ok', icon: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>' };
-  };
-
+function renderCreatorStudio(d) {
+  const name=state.user.firstName||state.user.username||'Creator';
+  const counts=d.counts||{}, wallet=d.wallet||{}, bots=d.deliveryBots||{}, toggles=d.toggles||{};
+  const stats=d.overviewStats||{}, activity=Array.isArray(d.recentActivity)?d.recentActivity:[];
+  const n=v=>v==null?'—':Number(v).toLocaleString();
+  const activeStorage=Number(counts.activeStorageChannels||0);
+  const available=Number(wallet.availableMinor||0), min=Number(wallet.minWithdrawalMinor||100);
+  const canWithdraw=Boolean(wallet.upiId)&&available>=min;
+  const readiness=canWithdraw?'Ready to withdraw':!wallet.upiId?'Set your payout UPI ID':`Minimum ${formatInrHero(min)} required`;
+  const botReady=Number(bots.running||0)>0;
+  const botName=d.deliveryBotUsername||state.botUsername;
+  const telegram=botName&&/^[A-Za-z0-9_]+$/.test(botName)?safeHttpsUrl(`https://t.me/${botName}`):'';
+  const mainBot=d.botUsername||state.botUsername;
+  const createUrl=mainBot&&/^[A-Za-z0-9_]+$/.test(mainBot)?safeHttpsUrl(`https://t.me/${mainBot}`):'';
+  const linkTotal=Number(counts.shareLinks||0)+Number(counts.paidLinks||0);
+  const monetized=Boolean((toggles.checkpointEnabled&&Number(counts.activeShorteners)>0)||Number(counts.activePlans)>0);
+  const steps=[
+    {id:'setup',name:'Delivery bot',desc:botReady?`@${bots.primaryUsername||botName||'configured'} · ${bots.running}/${bots.total} running`:bots.total?'Configured, not running':telegram?'Shared bot available':'No active delivery bot',status:botReady?'Running':!bots.total&&telegram?'Shared available':bots.total?'Review':'Set up',ok:botReady||(!bots.total&&Boolean(telegram))},
+    {id:'channels',name:'Storage & subscriptions',desc:activeStorage?`${activeStorage} active storage · ${Number(toggles.forceSubEnabled?counts.activeForceSubChannels||0:0)} active force-sub`:`${Number(counts.storageChannels||0)} configured · no active storage`,status:activeStorage?'Ready':'Review',ok:activeStorage>0},
+    {id:'shorteners',name:'Monetization',desc:`${toggles.checkpointEnabled?Number(counts.activeShorteners||0):0} enabled shorteners · ${Number(counts.activePlans||0)} active plans`,status:monetized?'Configured':'Optional',ok:monetized},
+    {id:'wallet',name:'Payout UPI',desc:wallet.upiId?'UPI configured':'Add payout UPI ID',status:wallet.upiId?'Saved':'Set up',ok:Boolean(wallet.upiId)},
+  ];
+  function activityLine(item) {
+    const walletEvent=item.kind==='wallet'||item.kind==='earning';
+    const amount=Number(item.amountMinor), hasAmount=item.amountMinor!=null&&Number.isFinite(amount);
+    const amountText=hasAmount?(walletEvent&&amount>0?'+':'')+formatMoney(amount,item.currency||'INR'):'';
+    const icon=item.kind==='file'||item.kind==='link'?'links':item.kind==='withdrawal'||walletEvent?'wallet':'overview';
+    const color=walletEvent&&amount>0?'status-ok':walletEvent&&amount<0?'status-warn':'status-muted';
+    return `<div class="v2-creator-activity"><span class="v2-metric-icon">${NAV_ICONS[icon]}</span><div class="v2-activity-copy"><strong>${esc(item.title)}</strong><small>${esc(item.detail||'')}</small></div><div class="v2-activity-end">${amountText?`<strong class="${color}">${esc(amountText)}</strong>`:''}<small>${esc(formatRelativeTime(item.createdAt))}</small></div></div>`;
+  }
   return `
-    <section class="hero-banner">
-      <div class="hero-copy">
-        <div class="hero-kicker">${d.isOwner ? 'Owner Workspace' : 'Creator Workspace'}</div>
-        <h1>Hi, ${esc(displayName)}</h1>
-        <p class="hero-sub">Bot: ${d.deliveryBotUsername ? '@' + esc(d.deliveryBotUsername) : 'Shared default'}</p>
-      </div>
-      <div class="hero-artwork">${HERO_ARTWORK_SVG}</div>
-    </section>
-
-    <section class="wallet-split">
-      <div class="wallet-hero-card">
-        <div class="wallet-hero-head">
-          <div class="card-title-row">
-            <span class="icon-badge icon-badge-teal">${NAV_ICONS.wallet}</span>
-            <span>My Wallet</span>
-          </div>
-          <span class="currency-label">INR ₹</span>
-        </div>
-        <div class="wallet-hero-body">
-          <div class="wallet-balance-block">
-            <div class="wallet-balance-kicker">Available Balance</div>
-            <div class="wallet-balance-amount num">${esc(formatInrHero(availableMinor))}</div>
-            <div class="wallet-ready-row ${canWithdraw ? 'status-ok' : 'status-warn'}">
-              <span>${canWithdraw ? '●' : '○'}</span>
-              <span>${esc(walletReadinessText)}</span>
-            </div>
-          </div>
-          <button type="button" class="btn btn-primary" data-nav="wallet">
-            ${NAV_ICONS.wallet}
-            <span>Withdraw →</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="stat-quad">
-        <div class="stat-tile">
-          <span class="icon-badge icon-badge-ok">
-            <svg class="ui-icon" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
-          </span>
-          <div class="stat-tile-body">
-            <div class="stat-tile-label">Total Earned</div>
-            <div class="stat-tile-value num">${esc(formatInrHero(d.wallet.totalEarnedMinor))}</div>
-          </div>
-        </div>
-        <div class="stat-tile">
-          <span class="icon-badge icon-badge-info">
-            <svg class="ui-icon" viewBox="0 0 24 24"><path d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11"/></svg>
-          </span>
-          <div class="stat-tile-body">
-            <div class="stat-tile-label">Withdrawn</div>
-            <div class="stat-tile-value num">${esc(formatInrHero(d.wallet.totalWithdrawnMinor))}</div>
-          </div>
-        </div>
-        <div class="stat-tile">
-          <span class="icon-badge icon-badge-warn">
-            <svg class="ui-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          </span>
-          <div class="stat-tile-body">
-            <div class="stat-tile-label">Locked</div>
-            <div class="stat-tile-value num">${esc(formatInrHero(d.wallet.lockedMinor))}</div>
-          </div>
-        </div>
-        <div class="stat-tile">
-          <span class="icon-badge icon-badge-teal">
-            <svg class="ui-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          </span>
-          <div class="stat-tile-body">
-            <div class="stat-tile-label">Files</div>
-            <div class="stat-tile-value num">${Number(d.counts.files || 0).toLocaleString()}</div>
-            <div class="stat-tile-sub">${totalLinks} links</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    ${ownerRow}
-
-    <section class="stats-activity-split">
-      <div class="surface">
-        <div class="surface-header">
-          <div class="card-title-row">
-            <span class="icon-badge icon-badge-teal">${NAV_ICONS.owner_kpis}</span>
-            <span>Traffic &amp; earnings</span>
-          </div>
-          <select id="overview-days-select" class="select" style="width:auto; min-height:34px; padding:5px 10px; font-size:12.5px;" aria-label="Statistics timeframe">
-            <option value="7" ${Number(ovStats.days) === 7 ? 'selected' : ''}>7 Days</option>
-            <option value="30" ${Number(ovStats.days) === 30 ? 'selected' : ''}>30 Days</option>
-          </select>
-        </div>
-        <div class="surface-body">
-          <div class="v2-chart-toolbar"><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>
-          ${renderOverviewChart(ovStats,state.filters.overviewMetric)}
-          <div class="chart-footer-metrics">
-            <div class="chart-metric">
-              <span class="icon-badge icon-badge-teal">
-                <svg class="ui-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              </span>
-              <div>
-                <div class="chart-metric-val num">${Number(ovStats.totalOpens || 0).toLocaleString()}</div>
-                <div class="chart-metric-label">Opens</div>
-              </div>
-            </div>
-            <div class="chart-metric">
-              <span class="icon-badge icon-badge-info">
-                <svg class="ui-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
-              </span>
-              <div>
-                <div class="chart-metric-val num">${Number(ovStats.uniqueViewers || 0).toLocaleString()}</div>
-                <div class="chart-metric-label">Viewers</div>
-              </div>
-            </div>
-            <div class="chart-metric">
-              <span class="icon-badge icon-badge-ok">
-                <svg class="ui-icon" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/></svg>
-              </span>
-              <div>
-                <div class="chart-metric-val num">${totalLinks.toLocaleString()}</div>
-                <div class="chart-metric-label">Links</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="surface">
-        <div class="surface-header">
-          <div class="card-title-row">
-            <span class="icon-badge icon-badge-teal">${NAV_ICONS.shorteners}</span>
-            <span>Recent Activity</span>
-          </div>
-          <button type="button" class="btn btn-sm btn-ghost" data-nav="links">All →</button>
-        </div>
-        <div class="surface-body">
-          ${recentActivity.length === 0 ? `
-            <div class="empty-state" style="padding: 18px 10px;">
-              <h3>No recent activity</h3>
-            </div>
-          ` : `
-            <div class="activity-list">
-              ${recentActivity.slice(0, 5).map((item) => {
-                const meta = activityMeta(item);
-                const amountLine = item.amountMinor
-                  ? `<span class="${item.kind === 'earning' ? 'status-ok' : 'status-warn'} mono">${item.kind === 'earning' ? '+' : ''}${esc(formatInrHero(item.amountMinor))}</span> · `
-                  : '';
-                return `
-                  <div class="activity-item">
-                    <div class="activity-left">
-                      <span class="icon-badge ${meta.badge}">${meta.icon}</span>
-                      <div>
-                        <div class="activity-title">${esc(item.title)}</div>
-                        <div class="activity-detail">${amountLine}${esc(item.detail)}</div>
-                      </div>
-                    </div>
-                    <span class="activity-time num">${esc(formatRelativeTime(item.createdAt))}</span>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-      </div>
-    </section>
-
-    <section class="bottom-split">
-      <div class="surface">
-        <div class="surface-header">
-          <div class="card-title-row">
-            <span class="icon-badge icon-badge-teal">
-              <svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </span>
-            <span>Configuration</span>
-          </div>
-          <span class="currency-label" style="${allConfigured ? '' : 'color: var(--state-warn); border-color: rgba(245,158,11,0.35); background: var(--state-warn-bg);'}">
-            ${allConfigured ? 'Ready ✓' : 'Incomplete'}
-          </span>
-        </div>
-        <div class="surface-body">
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="setup">
-            <span class="cfg-key">${NAV_ICONS.setup}<span>Delivery Bots</span></span>
-            <span class="cfg-val"><span class="${(d.deliveryBots?.running || 0) > 0 ? 'status-ok' : 'status-muted'}">${d.deliveryBots?.primaryUsername ? `@${esc(d.deliveryBots.primaryUsername)} (${d.deliveryBots.running}/${d.deliveryBots.total})` : 'Shared'}</span></span>
-          </button>
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="channels">
-            <span class="cfg-key">${NAV_ICONS.channels}<span>Storage</span></span>
-            <span class="cfg-val num"><span class="${d.counts.storageChannels > 0 ? 'status-ok' : 'status-muted'}">${d.counts.storageChannels > 0 ? `${d.counts.storageChannels} Active` : 'Shared'}</span></span>
-          </button>
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="channels">
-            <span class="cfg-key">${NAV_ICONS.users}<span>Force-Sub</span></span>
-            <span class="cfg-val"><span class="${d.toggles.forceSubEnabled ? 'status-ok' : d.counts.forceSubChannels > 0 ? 'status-warn' : 'status-muted'}">${d.counts.forceSubChannels > 0 ? `${d.counts.forceSubChannels} (${d.toggles.forceSubEnabled ? 'On' : 'Off'})` : 'Off'}</span></span>
-          </button>
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="shorteners">
-            <span class="cfg-key">${NAV_ICONS.shorteners}<span>Shorteners</span></span>
-            <span class="cfg-val"><span class="${d.toggles.checkpointEnabled ? 'status-ok' : 'status-muted'}">${d.toggles.checkpointEnabled ? `${d.counts.activeShorteners} On` : 'Off'}</span></span>
-          </button>
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="plans">
-            <span class="cfg-key">${NAV_ICONS.plans}<span>VIP Plans</span></span>
-            <span class="cfg-val num">${d.counts.plans}</span>
-          </button>
-          <button type="button" class="cfg-row cfg-row-btn" data-nav="wallet">
-            <span class="cfg-key">${NAV_ICONS.wallet}<span>Payout UPI</span></span>
-            <span class="cfg-val"><span class="mono">${d.wallet.upiId ? esc(d.wallet.upiId) : 'Not set'}</span></span>
-          </button>
-        </div>
-      </div>
-
-      <div class="surface">
-        <div class="surface-header">
-          <div class="card-title-row">
-            <span class="icon-badge icon-badge-teal">${NAV_ICONS.setup}</span>
-            <span>Quick Actions</span>
-          </div>
-        </div>
-        <div class="surface-body">
-          <div class="quick-grid">
-            <button type="button" class="quick-tile" data-nav="setup">
-              <div>
-                <span class="icon-badge icon-badge-info">${NAV_ICONS.setup}</span>
-                <div class="quick-tile-title">Delivery Bots</div>
-                <div class="quick-tile-sub">${Number(d.deliveryBots?.total || 0)} bot(s)</div>
-              </div>
-              <span class="mono">→</span>
-            </button>
-            <button type="button" class="quick-tile" data-nav="channels">
-              <div>
-                <span class="icon-badge icon-badge-ok">${NAV_ICONS.channels}</span>
-                <div class="quick-tile-title">Channels</div>
-                <div class="quick-tile-sub">${d.counts.storageChannels} storage</div>
-              </div>
-              <span class="mono">→</span>
-            </button>
-            <button type="button" class="quick-tile" data-nav="shorteners">
-              <div>
-                <span class="icon-badge icon-badge-teal">${NAV_ICONS.shorteners}</span>
-                <div class="quick-tile-title">Shorteners</div>
-                <div class="quick-tile-sub">${d.counts.activeShorteners} active</div>
-              </div>
-              <span class="mono">→</span>
-            </button>
-            <button type="button" class="quick-tile" data-nav="broadcasts">
-              <div>
-                <span class="icon-badge icon-badge-warn">${NAV_ICONS.broadcasts}</span>
-                <div class="quick-tile-title">Broadcast</div>
-                <div class="quick-tile-sub">Send update</div>
-              </div>
-              <span class="mono">→</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div class="surface">
-      <div class="surface-header">
-        <div>
-          <div class="surface-title">Creator Setup Checklist</div>
-        </div>
-        ${state.botUsername ? `<a class="btn btn-sm btn-primary" href="${esc(safeHttpsUrl(`https://t.me/${state.botUsername}`))}" target="_blank" rel="noopener noreferrer">Open @${esc(state.botUsername)} →</a>` : ''}
-      </div>
-      <div class="surface-body">
-        <div class="setup-checklist">
-          <button type="button" class="setup-step-card" data-nav="setup">
-            <div>
-              <div class="setup-step-num">01 · BOT</div>
-              <div class="setup-step-title">Delivery Bot</div>
-              <div class="setup-step-desc">${d.deliveryBots?.total > 0 ? `@${esc(d.deliveryBots.primaryUsername || 'configured')}` : 'Optional @BotFather bot'}</div>
-            </div>
-            <span class="${d.deliveryBots?.running > 0 ? 'status-ok' : 'status-muted'}">${d.deliveryBots?.running > 0 ? 'Ready' : 'Setup →'}</span>
-          </button>
-          <button type="button" class="setup-step-card" data-nav="channels">
-            <div>
-              <div class="setup-step-num">02 · CHANNELS</div>
-              <div class="setup-step-title">Storage &amp; Force-Sub</div>
-              <div class="setup-step-desc">${d.counts.storageChannels > 0 ? `${d.counts.storageChannels} storage · ${d.counts.forceSubChannels} fsub` : 'Add channel'}</div>
-            </div>
-            <span class="${d.counts.storageChannels > 0 ? 'status-ok' : 'status-warn'}">${d.counts.storageChannels > 0 ? 'Ready' : 'Add →'}</span>
-          </button>
-          <button type="button" class="setup-step-card" data-nav="shorteners">
-            <div>
-              <div class="setup-step-num">03 · MONETIZE</div>
-              <div class="setup-step-title">Shorteners &amp; Plans</div>
-              <div class="setup-step-desc">${d.counts.activeShorteners} shortener · ${d.counts.plans} plan</div>
-            </div>
-            <span class="${d.counts.activeShorteners > 0 || d.counts.plans > 0 ? 'status-ok' : 'status-muted'}">${d.counts.activeShorteners > 0 || d.counts.plans > 0 ? 'Ready' : 'Setup →'}</span>
-          </button>
-          <button type="button" class="setup-step-card" data-nav="wallet">
-            <div>
-              <div class="setup-step-num">04 · PAYOUTS</div>
-              <div class="setup-step-title">Payout UPI</div>
-              <div class="setup-step-desc">${d.wallet.upiId ? esc(d.wallet.upiId) : 'Add UPI handle'}</div>
-            </div>
-            <span class="${d.wallet.upiId ? 'status-ok' : 'status-warn'}">${d.wallet.upiId ? 'Saved' : 'Add →'}</span>
-          </button>
-        </div>
-      </div>
-    </div>
+  <div class="v2-page-head v2-creator-head"><div><div class="v2-eyebrow">Creator Studio</div><h1>Welcome back, ${esc(name)}</h1><p>${telegram?`<a href="${esc(telegram)}" target="_blank" rel="noopener noreferrer">@${esc(botName)} ↗</a>`:'Manage your delivery bots'} · Your creator workspace</p></div><div class="page-actions">${createUrl?`<a class="btn btn-primary" href="${esc(createUrl)}" target="_blank" rel="noopener noreferrer">${NAV_ICONS.links} Create link in Telegram ↗</a>`:'<button class="btn btn-primary" data-nav="setup">Set up a bot</button>'}</div></div>
+  <section class="v2-creator-wallet-grid">
+    <div class="v2-creator-balance"><div class="v2-balance-top"><span>${NAV_ICONS.wallet} Available balance</span><span class="v2-currency">INR</span></div>
+    <strong class="v2-balance-amount">${esc(formatInrHero(available))}</strong><div class="v2-balance-bottom"><span class="${canWithdraw?'status-ok':'status-warn'}">${esc(readiness)}</span><button class="btn btn-primary" data-nav="wallet">${canWithdraw?'Withdraw':'Wallet & payout'}</button></div>
+    <div class="v2-balance-stats"><div><small>Total earned</small><strong>${esc(formatInrHero(wallet.totalEarnedMinor))}</strong></div><div><small>Withdrawn</small><strong>${esc(formatInrHero(wallet.totalWithdrawnMinor))}</strong></div><div><small>Locked</small><strong>${esc(formatInrHero(wallet.lockedMinor))}</strong></div></div></div>
+    <div class="surface v2-stars-card"><div class="v2-balance-top"><span>${NAV_ICONS.plans} Telegram Stars</span><span class="v2-currency">XTR</span></div><div class="v2-stars-value">${n(wallet.xtrAvailableMinor)} <span>Stars</span></div><div class="v2-balance-stats"><div><small>Earned</small><strong>${n(wallet.xtrEarnedMinor)}</strong></div><div><small>Locked</small><strong>${n(wallet.xtrLockedMinor)}</strong></div></div><button class="btn btn-sm" data-nav="wallet">Wallet details ›</button></div>
+  </section>
+  <div class="v2-metrics v2-creator-metrics">
+    ${panelMetric('Indexed Files',n(counts.files),'links','Browse your files','links').replace('data-nav="links"','data-nav="links" data-catalog-tab="files"')}
+    ${panelMetric('Share & paid links',n(linkTotal),'links',n(counts.paidLinks)+' paid links','links').replace('data-nav="links"','data-nav="links" data-catalog-tab="all"')}
+    ${panelMetric('Bot users',n(counts.botUsers),'users','Across your delivery bots','users')}
+    ${panelMetric('Premium members',n(counts.activePremium),'premium_members','Active subscriptions','premium_members')}
+  </div>
+  <div class="v2-dashboard-grid v2-creator-charts">
+    <section class="surface v2-chart-card"><div class="surface-header"><div><h2 class="surface-title">Traffic &amp; earnings</h2><div class="surface-meta">UTC calendar days · INR wallet earnings</div></div><select id="overview-days-select" aria-label="Statistics timeframe" class="select" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div>
+    <div class="surface-body"><div class="v2-chart-toolbar"><div><div class="v2-eyebrow">${state.filters.overviewMetric==='earnings'?'INR earnings':'Link opens'}</div><div class="v2-chart-value">${state.filters.overviewMetric==='earnings'?esc(formatInrHero(stats.totalEarningsMinor)):n(stats.totalOpens||0)}</div></div><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>${renderOverviewChart(stats,state.filters.overviewMetric)}<div class="v2-chart-summary"><span><strong>${n(stats.uniqueViewers||0)}</strong> unique viewers</span><span><strong>${n(stats.totalOpens||0)}</strong> opens</span></div></div></section>
+    <section class="surface"><div class="surface-header"><h2 class="surface-title">Recent activity</h2></div><div class="surface-body v2-activity-list">${activity.length?activity.map(activityLine).join(''):'<div class="empty-state"><h3>No recent activity</h3><p>Files, links and wallet activity will appear here.</p></div>'}</div></section>
+  </div>
+  <div class="v2-dashboard-grid v2-creator-tools">
+    <section class="surface"><div class="surface-header"><div><h2 class="surface-title">Creator Setup Checklist</h2><div class="surface-meta">${steps.filter(s=>s.ok).length} of ${steps.length} configured or available</div></div></div><div class="surface-body">${steps.map(st=>`<button class="v2-creator-setup" data-nav="${st.id}"><span class="v2-metric-icon">${NAV_ICONS[st.id]}</span><span class="v2-activity-copy"><strong>${esc(st.name)}</strong><small>${esc(st.desc)}</small></span><span class="${st.ok?'status-ok':'status-muted'}">${esc(st.status)}</span><span aria-hidden="true">›</span></button>`).join('')}</div></section>
+    <section class="surface"><div class="surface-header"><h2 class="surface-title">Quick actions</h2></div><div class="surface-body v2-creator-quick">${[['setup','My bots'],['links','My links'],['wallet','Payouts'],['broadcasts','Broadcast'],['channels','Channels'],['plans','Premium plans']].map(([id,label])=>`<button class="v2-creator-action" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span></button>`).join('')}</div></section>
+  </div>
+  ${d.generatedAt?`<div class="v2-updated">Snapshot: ${esc(formatDateTime(d.generatedAt))} · Refresh for latest values</div>`:''}
   `;
 }
 
@@ -1496,7 +1202,7 @@ function renderLinks() {
           <button class="seg-btn ${tab === 'all' ? 'active' : ''}" data-link-tab="all">All links</button>
           <button class="seg-btn ${tab === 'share' ? 'active' : ''}" data-link-tab="share">Free</button>
           <button class="seg-btn ${tab === 'paid' ? 'active' : ''}" data-link-tab="paid">Paid</button>
-          <button class="seg-btn ${tab === 'files' ? 'active' : ''}" data-link-tab="files">Files</button>
+          <button class="seg-btn ${tab === 'files' ? 'active' : ''}" data-link-tab="files">Indexed Files</button>
         </div>
         <input id="links-search" class="input search-input" type="search" aria-label="Search entire catalog" placeholder="${tab === 'files' ? 'Search all files…' : 'Search all links…'}" value="${esc(state.filters.linksSearch)}" />
       </div>
@@ -1923,6 +1629,7 @@ function renderWallet() {
       </div>
     </div>
 
+    ${d?.starsWallet?`<div class="surface"><div class="surface-header"><h2 class="surface-title">Telegram Stars (XTR)</h2></div><div class="surface-body"><div class="v2-stars-wallet"><span><small>Available</small><strong>${esc(formatMoney(d.starsWallet.availableMinor,'XTR'))}</strong></span><span><small>Locked</small><strong>${esc(formatMoney(d.starsWallet.lockedMinor,'XTR'))}</strong></span><span><small>Total earned</small><strong>${esc(formatMoney(d.starsWallet.totalEarnedMinor,'XTR'))}</strong></span></div><p class="surface-meta">UPI withdrawals use your INR balance only.</p></div></div>`:''}
     ${ref ? `
       <div class="surface">
         <div class="surface-header">
@@ -3257,7 +2964,7 @@ function bindWorkspaceEvents() {
   document.getElementById('drawer-overlay')?.addEventListener('click', () => { state.mobileNavOpen = false; render(); });
 
   appEl.querySelectorAll('[data-nav]').forEach((el) => {
-    el.addEventListener('click', () => switchView(el.dataset.nav));
+    el.addEventListener('click', () => { if(el.dataset.catalogTab){state.filters.linksTab=el.dataset.catalogTab;state.filters.linksSearch='';state.filters.catalogPage=1;state.data.links=null;state.data.files=null;}switchView(el.dataset.nav); });
   });
   appEl.querySelectorAll('[data-refresh]').forEach((el) => {
     el.addEventListener('click', () => loadViewData(state.activeView,true));

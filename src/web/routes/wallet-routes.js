@@ -8,6 +8,7 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
           getPlatformFeeSettings(pool).catch(() => null),
         ]);
         const inr = summary.inrWallet || {};
+        const stars=summary.xtrWallet||{};
         return respond(res, 200, {
           wallet: {
             availableMinor: Number(inr.available_minor ?? 0),
@@ -16,6 +17,7 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
             totalWithdrawnMinor: Number(inr.total_withdrawn_minor ?? 0),
             upiId: summary.settings?.payout_upi_id ?? null,
           },
+          starsWallet:{availableMinor:Number(stars.available_minor??0),lockedMinor:Number(stars.locked_minor??0),totalEarnedMinor:Number(stars.total_earned_minor??0)},
           minWithdrawalMinor: MIN_WITHDRAWAL_INR_MINOR,
           referral,
           platformFees,
