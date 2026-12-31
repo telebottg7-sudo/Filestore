@@ -90,6 +90,7 @@ async function main() {
       deliveryManager = createDeliveryBotManager(effectiveConfig, logger, pool);
       checkpointCleanupWorker = startCheckpointSessionCleanup(pool, logger);
       backupService = createBackupService(process.env, logger);
+      runtimeState.backupService = backupService;
       mainBot = createMainBot({ ...effectiveConfig, deliveryManager, backupService }, logger, pool);
       effectiveConfig.notifyTelegram = mainBot.telegram;
       Object.freeze(effectiveConfig);

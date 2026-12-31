@@ -265,3 +265,7 @@ messages; if the catalog is lost on ephemeral hosting, old backups also remain i
 Retain the manifests and manually remove obsolete snapshots as needed. Neither the catalog
 nor local runtime SQLite is required to recover a Telegram manifest. All critical data
 continues to reside in PostgreSQL; SQLite runtime storage is not a financial-data replica.
+
+### FileStore V2 web panel
+
+The owner dashboard features grouped navigation, traffic and wallet earnings charts, and a Database center. It shows the active database, Eco Mode, runtime storage, backup status and the recent encrypted Telegram manifest IDs. Backup and confirmed fresh-standby restore are owner-only. Use the Neon Console link for actual account usage; if PostgreSQL is unavailable, use the documented offline recovery CLI rather than the authenticated panel. Catalog searches use server-side pages (25 results), and overview snapshots are cached for 60 seconds; Refresh bypasses the snapshot cache. Theme preference is stored locally, but access tokens remain memory-only.

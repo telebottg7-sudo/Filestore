@@ -1,14 +1,17 @@
+import { cached, cacheDeletePrefix } from '../../utils/cache.js';
 // Creator and owner dashboard overview API routes.
 export async function handleOverviewRoutes({ res, method, pathname, auth, ownerScope, pool, state, parsedUrl, sendJson, listShareLinks, listPaidFileLinks, listPaidBatchLinks, listShortenerProviders, listStorageChannels, listForceSubChannels, getCreatorWalletSummary, listPremiumPlans, getShareableBotUsername, getGlobalCheckpointEnabled, getCreatorSettings, getForceSubGlobal, listWithdrawalRequests, getAdminDashboardStats, normalizeOwnerStats, MIN_WITHDRAWAL_INR_MINOR }) {
   const respond = (...args) => { sendJson(...args); return true; };
       if (method === 'GET' && pathname === '/api/panel/overview') {
         const daysParam = Number(parsedUrl.searchParams.get('days'));
         const statsDays = daysParam === 30 ? 30 : 7;
+        const key='panel:overview:'+auth.role+':'+auth.userId+':'+statsDays;
+        if(parsedUrl.searchParams.get('refresh')==='1') cacheDeletePrefix(key);
+        const snapshot=await cached(key,60_000,async()=>{
   
         const [
           shareLinksRes,
-          paidFiles,
-          paidBatches,
+          paidCount,
           shorteners,
           storageChannels,
           forceSubChannels,
@@ -28,8 +31,10 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           ownerBotTotalRes,
         ] = await Promise.all([
           listShareLinks(pool, { limit: 6, offset: 0, ownerId: ownerScope }),
-          listPaidFileLinks(pool, 100, ownerScope),
-          listPaidBatchLinks(pool, 100, ownerScope),
+          pool.query(ownerScope===null?
+            'SELECT (SELECT COUNT(*) FROM paid_file_links)+(SELECT COUNT(*) FROM paid_batch_links) AS total':
+            'SELECT (SELECT COUNT(*) FROM paid_file_links WHERE created_by=$1)+(SELECT COUNT(*) FROM paid_batch_links WHERE created_by=$1) AS total',
+            ownerScope===null?[]:[ownerScope]),
           listShortenerProviders(pool, ownerScope),
           listStorageChannels(pool, ownerScope),
           listForceSubChannels(pool, ownerScope),
@@ -179,7 +184,9 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
   
         const inr = walletSummary.inrWallet || {};
         const xtr = walletSummary.xtrWallet || {};
-        return respond(res, 200, {
+        return {
+          generatedAt:new Date().toISOString(),
+          system:auth.isOwner?{database:state.database,activeDatabase:state.config?.activeDatabase??'primary',ecoMode:pool.ecoMode===true,runtimeStorage:state.deliveryManager?.getRuntimeHealthSummary?.().storage??null}:null,
           role: auth.role,
           isOwner: auth.isOwner,
           botUsername: state.botUsername ?? null,
@@ -192,7 +199,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           counts: {
             files: Number(filesCountRes.rows[0]?.total ?? 0),
             shareLinks: Number(shareLinksRes.total ?? 0),
-            paidLinks: paidFiles.length + paidBatches.length,
+            paidLinks: Number(paidCount.rows[0]?.total??0),
             activeShorteners: shorteners.filter((s) => s.is_enabled).length,
             totalShorteners: shorteners.length,
             storageChannels: storageChannels.length,
@@ -223,7 +230,9 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           },
           recentActivity,
           ownerSummary,
+        };
         });
+        return respond(res,200,snapshot);
       }
   return false;
 }

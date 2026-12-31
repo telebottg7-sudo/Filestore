@@ -1,7 +1,12 @@
+import { catalogOptions, pageFiles } from './catalog-page.js';
 // Indexed-file management API routes.
-export async function handleFileRoutes({ res, method, pathname, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode }) {
+export async function handleFileRoutes({ res, method, pathname, parsedUrl, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode }) {
   const respond = (...args) => { sendJson(...args); return true; };
       if (method === 'GET' && pathname === '/api/panel/files') {
+        if (parsedUrl?.searchParams.has('page')) {
+          const {rows,pagination}=await pageFiles(pool,ownerScope,catalogOptions(parsedUrl));
+          return respond(res,200,{files:rows.map(r=>({id:Number(r.id),fileCode:r.file_code,fileName:r.file_name,fileType:r.file_type,fileSize:Number(r.file_size||0),linkCount:Number(r.link_count||0),createdAt:r.created_at})),pagination});
+        }
         const hasOwner = ownerScope !== null && ownerScope !== undefined;
         const whereOwner = hasOwner ? 'AND f.uploaded_by = $1' : '';
         const params = hasOwner ? [Number(ownerScope)] : [];

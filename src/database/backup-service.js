@@ -40,14 +40,14 @@ async function downloadFile(telegram,fileId,limit) {
 }
 
 export function createBackupService(source=process.env,logger=console,io={}) {
-  let config, invalid=false, busy=false, timer, stopped=true, lastError=null, lastSuccess=null;
+  let config, invalid=false, busy=false, timer, stopped=true, lastError=null, lastSuccess=null, lastRestore=null, lastRestoreError=null;
   try { config=loadBackupConfig(source); } catch { invalid=true; logger.warn?.('Database backup configuration invalid; check backup environment variables.'); }
   const dump=io.dump??dumpPostgres, restoreDb=io.restore??restorePostgres, download=io.download??downloadFile;
   async function catalog() { return config ? readCatalog(config.catalogPath) : []; }
   async function status() {
     const recent=await catalog();
     return {enabled:config?.enabled===true, invalid, busy, active:config?.activeDatabase??'unknown', standbyConfigured:Boolean(config?.standbyUrl),
-      lastSuccess:lastSuccess??recent[0]?.createdAt??null,lastError, intervalHours:config?config.intervalMs/3600000:null, backups:recent.length};
+      lastSuccess:lastSuccess??recent[0]?.createdAt??null,lastError, intervalHours:config?config.intervalMs/3600000:null, backups:recent.length,lastRestore,lastRestoreError,history:recent.slice(0,5).map(r=>({createdAt:r.createdAt,source:r.source,totalBytes:r.totalBytes,parts:r.parts,manifestFileId:r.manifestFileId}))};
   }
   async function backup(telegram) {
     if (!config?.enabled) throw new Error('Backup is not configured. Set BACKUP_CHAT_ID and BACKUP_ENCRYPTION_KEY.');
@@ -110,6 +110,7 @@ export function createBackupService(source=process.env,logger=console,io={}) {
     if(config.activeDatabase!=='primary')throw new Error('Restore refused while standby is active.');
     if(busy)throw new Error('A database backup or restore is already running.');
     busy=true;
+    lastRestoreError=null;
     try {
       const manifest=validateManifest(manifestInput,config.key);
       return await temporary(async dir=>{
@@ -122,9 +123,11 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         }
         await decryptArchive(encrypted,archive,config.key);
         await restoreDb(config,archive,manifest);
-        return {backupId:manifest.backupId,createdAt:manifest.createdAt};
+        lastRestore={backupId:manifest.backupId,createdAt:manifest.createdAt,restoredAt:new Date().toISOString()};
+        return lastRestore;
       });
-    } finally {busy=false;}
+    } catch(error) { lastRestoreError='Restore failed. Verify the manifest, encryption key and empty standby database.'; throw error; }
+    finally {busy=false;}
   }
   async function readManifest(telegram,fileId) {
     if(!/^[A-Za-z0-9_-]{1,1024}$/.test(fileId??''))throw new Error('Invalid Telegram manifest file ID.');

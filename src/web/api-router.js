@@ -1,3 +1,4 @@
+import { handleDatabaseCenterRoutes } from './routes/database-center-routes.js';
 import {
   getClientIp, isRateLimited, recordAuthFailure, clearAuthFailures,
   sendJson, readJsonBody, extractBearerToken,
@@ -332,6 +333,7 @@ export async function handlePanelApiRequest(req, res, state, logger) {
   const ownerScope = auth.isOwner ? null : auth.userId;
 
   try {
+    if (method !== 'GET') cacheDeletePrefix('panel:overview:');
     // ── Rotate own token ────────────────────────────────────────────────
     if (method === 'POST' && pathname === '/api/panel/token/regenerate') {
       const issued = await issueOrRegenerateAccessToken(pool, auth.userId, {
@@ -349,10 +351,10 @@ export async function handlePanelApiRequest(req, res, state, logger) {
     if (await handleOverviewRoutes({ res, method, pathname, auth, ownerScope, pool, state, parsedUrl, sendJson, listShareLinks, listPaidFileLinks, listPaidBatchLinks, listShortenerProviders, listStorageChannels, listForceSubChannels, getCreatorWalletSummary, listPremiumPlans, getShareableBotUsername, getGlobalCheckpointEnabled, getCreatorSettings, getForceSubGlobal, getAdminDashboardStats, listWithdrawalRequests, normalizeOwnerStats, MIN_WITHDRAWAL_INR_MINOR })) return;
 
 // Link management routes are handled by the dedicated module.
-    if (await handleLinkRoutes({ req, res, method, pathname, ownerScope, pool, sendJson, readJsonBody, listShareLinks, listPaidFileLinks, listPaidBatchLinks, getShareableBotUsername, getPlatformFeeSettings, buildShareableUrl, renameShareLink, setShareLinkEnabled, deleteShareLink, updatePaidFileLinkPrice, setPaidFileLinkEnabled, updatePaidBatchLink, setPaidBatchLinkEnabled, deletePaidFileLink, deletePaidBatchLink, parseCurrencyCode })) return;
+    if (await handleLinkRoutes({ req, res, method, pathname, parsedUrl, ownerScope, pool, sendJson, readJsonBody, listShareLinks, listPaidFileLinks, listPaidBatchLinks, getShareableBotUsername, getPlatformFeeSettings, buildShareableUrl, renameShareLink, setShareLinkEnabled, deleteShareLink, updatePaidFileLinkPrice, setPaidFileLinkEnabled, updatePaidBatchLink, setPaidBatchLinkEnabled, deletePaidFileLink, deletePaidBatchLink, parseCurrencyCode })) return;
 
 // File management routes are handled by the dedicated module.
-    if (await handleFileRoutes({ res, method, pathname, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode })) return;
+    if (await handleFileRoutes({ res, method, pathname, parsedUrl, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode })) return;
 
 // Shortener API routes are handled by the dedicated module.
     if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
@@ -380,6 +382,8 @@ export async function handlePanelApiRequest(req, res, state, logger) {
       if (!auth.isOwner) {
         return sendJson(res, 403, { error: 'Restricted to the platform owner.' });
       }
+
+      if (await handleDatabaseCenterRoutes({ req,res,method,pathname,state,sendJson,readJsonBody })) return;
 
       // Owner settings are routed through the dedicated settings module.
       if (await handleOwnerSettingsRoutes({ req, res, method, pathname, auth, pool, sendJson, readJsonBody, getBotSlotSettings, setBotSlotSettings, listOwnerReferrals, setReferralSettings, getOwnerPlatformFeeSummary, setPlatformFeeSettings, parseMinorAmount })) return;

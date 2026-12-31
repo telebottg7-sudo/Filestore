@@ -3,7 +3,8 @@ const state = {
   token: '',
   user: null,
   botUsername: null,
-  theme: 'dark',
+  theme: (()=>{try{return localStorage.getItem('filestore-theme')==='light'?'light':'dark';}catch{return 'dark';}})(),
+  expandedGroups: new Set(),
   mobileNavOpen: false,
   sidebarCollapsed: false,
   activeView: 'overview',
@@ -29,11 +30,14 @@ const state = {
     ownerLinkAnalytics: null,
     ownerReferrals: null,
     ownerFees: null,
+    databaseCenter: null,
   },
   selectedBotId: null,
   filters: {
     linksTab: 'all',
     linksSearch: '',
+    catalogPage: 1,
+    overviewMetric: 'opens',
     withdrawalsStatus: 'pending',
     paymentsStatus: 'all',
     paymentsSearch: '',
@@ -55,6 +59,7 @@ const toastRoot = document.getElementById('toast-root');
 const modalRoot = document.getElementById('modal-root');
 let directorySearchTimer = null;
 let slotPollTimer = null;
+let catalogSearchTimer = null;
 
 function esc(value) {
   return String(value ?? '')
@@ -220,6 +225,8 @@ async function api(path, options = {}) {
 }
 
 function lockPanel(notice = '') {
+  ++activeLoadSeq;
+  clearTimeout(catalogSearchTimer);
   state.token = '';
   state.user = null;
   state.freshRotatedToken = null;
@@ -238,6 +245,7 @@ function lockPanel(notice = '') {
 function toggleTheme() {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
+  try { localStorage.setItem('filestore-theme',state.theme); } catch {}
   render();
 }
 
@@ -262,7 +270,8 @@ let activeLoadSeq = 0;
 function hasCachedViewData(view) {
   if (view === 'overview') return Boolean(state.data.overview);
   if (view === 'setup') return Boolean(state.data.bots);
-  if (view === 'links') return Boolean(state.data.links);
+  if (view === 'links') return state.filters.linksTab==='files'?Boolean(state.data.files):Boolean(state.data.links);
+  if(view==='owner_database') return Boolean(state.data.databaseCenter);
   if (view === 'shorteners') return Boolean(state.data.shorteners);
   if (view === 'channels') return Boolean(state.data.channels);
   if (view === 'plans') return Boolean(state.data.plans);
@@ -279,62 +288,66 @@ function hasCachedViewData(view) {
   return false;
 }
 
-async function loadViewData(view = state.activeView) {
+async function loadViewData(view = state.activeView, force = false) {
   if (!state.token || !state.user) return;
   const seq = ++activeLoadSeq;
   const alreadyHasData = hasCachedViewData(view);
   state.loading = !alreadyHasData;
   state.error = '';
-  render();
+  const focusedSearch=view==='links' && document.activeElement?.id==='links-search';
+  if(!focusedSearch)render();
   try {
     if (view === 'overview') {
-      state.data.overview = await api(`/api/panel/overview?days=${state.filters.overviewDays}`);
+      const overview = await api(`/api/panel/overview?days=${state.filters.overviewDays}${force?'&refresh=1':''}`);
+      if(seq!==activeLoadSeq)return;state.data.overview=overview;
     } else if (view === 'setup') {
-      state.data.bots = await api('/api/panel/bots');
+      { const result=await api('/api/panel/bots');if(seq!==activeLoadSeq)return;state.data.bots=result; }
     } else if (view === 'links') {
-      const [linksData, filesData] = await Promise.all([
-        api('/api/panel/links'),
-        api('/api/panel/files').catch(() => ({ files: [], unusedCount: 0 })),
-      ]);
-      state.data.links = linksData;
-      state.data.files = filesData;
+      const query=new URLSearchParams({page:String(state.filters.catalogPage),limit:'25',q:state.filters.linksSearch,tab:state.filters.linksTab});
+      const files=state.filters.linksTab==='files';
+      const result=await api('/api/panel/'+(files?'files':'links')+'?'+query);
+      if(seq!==activeLoadSeq)return;
+      if(files)state.data.files=result;else state.data.links=result;
+    } else if(view==='owner_database'){
+      const result=await api('/api/panel/owner/database');
+      if(seq!==activeLoadSeq)return;state.data.databaseCenter=result;
     } else if (view === 'shorteners') {
-      state.data.shorteners = await api('/api/panel/shorteners');
+      { const result=await api('/api/panel/shorteners');if(seq!==activeLoadSeq)return;state.data.shorteners=result; }
     } else if (view === 'channels') {
-      state.data.channels = await api('/api/panel/channels');
+      { const result=await api('/api/panel/channels');if(seq!==activeLoadSeq)return;state.data.channels=result; }
     } else if (view === 'plans') {
-      state.data.plans = await api('/api/panel/plans');
+      { const result=await api('/api/panel/plans');if(seq!==activeLoadSeq)return;state.data.plans=result; }
     } else if (view === 'wallet') {
-      state.data.wallet = await api('/api/panel/wallet');
+      { const result=await api('/api/panel/wallet');if(seq!==activeLoadSeq)return;state.data.wallet=result; }
     } else if (view === 'broadcasts') {
-      state.data.broadcasts = await api('/api/panel/broadcasts');
+      { const result=await api('/api/panel/broadcasts');if(seq!==activeLoadSeq)return;state.data.broadcasts=result; }
     } else if (view === 'users') {
       const params = new URLSearchParams({ q: state.filters.usersSearch.trim() });
       if (state.filters.usersBotId) params.set('botId', state.filters.usersBotId);
-      state.data.users = await api(`/api/panel/users?${params.toString()}`);
+      { const result=await api(`/api/panel/users?${params.toString()}`);if(seq!==activeLoadSeq)return;state.data.users=result; }
     } else if (view === 'owner_bots') {
       if (state.selectedBotId) {
-        state.data.ownerBotDetail = await api(`/api/panel/owner/bots/${state.selectedBotId}`);
+        { const result=await api(`/api/panel/owner/bots/${state.selectedBotId}`);if(seq!==activeLoadSeq)return;state.data.ownerBotDetail=result; }
       } else {
         const params = new URLSearchParams({
           q: state.filters.botsSearch.trim(),
           scope: state.filters.botsScope,
           status: state.filters.botsStatus,
         });
-        state.data.ownerBots = await api(`/api/panel/owner/bots?${params.toString()}`);
+        { const result=await api(`/api/panel/owner/bots?${params.toString()}`);if(seq!==activeLoadSeq)return;state.data.ownerBots=result; }
       }
     } else if (view === 'premium_members') {
       const params = new URLSearchParams({ q: state.filters.premiumSearch.trim(), status: state.filters.premiumStatus });
-      state.data.premiumMembers = await api(`/api/panel/premium-members?${params.toString()}`);
+      { const result=await api(`/api/panel/premium-members?${params.toString()}`);if(seq!==activeLoadSeq)return;state.data.premiumMembers=result; }
     } else if (view === 'owner_link_analytics') {
-      state.data.ownerLinkAnalytics = await api('/api/panel/owner/link-analytics');
+      { const result=await api('/api/panel/owner/link-analytics');if(seq!==activeLoadSeq)return;state.data.ownerLinkAnalytics=result; }
     } else if (view === 'owner_referrals') {
-      state.data.ownerReferrals = await api('/api/panel/owner/referrals');
+      { const result=await api('/api/panel/owner/referrals');if(seq!==activeLoadSeq)return;state.data.ownerReferrals=result; }
     } else if (view === 'owner_kpis' || view === 'owner_delivery') {
-      state.data.ownerDashboard = await api('/api/panel/owner/dashboard');
+      { const result=await api('/api/panel/owner/dashboard');if(seq!==activeLoadSeq)return;state.data.ownerDashboard=result; }
     } else if (view === 'owner_withdrawals') {
       const status = encodeURIComponent(state.filters.withdrawalsStatus);
-      state.data.ownerWithdrawals = await api(`/api/panel/owner/withdrawals?status=${status}`);
+      { const result=await api(`/api/panel/owner/withdrawals?status=${status}`);if(seq!==activeLoadSeq)return;state.data.ownerWithdrawals=result; }
     } else if (view === 'owner_payments') {
       const params = new URLSearchParams();
       if (state.filters.paymentsSearch.trim()) {
@@ -356,18 +369,27 @@ async function loadViewData(view = state.activeView) {
   } finally {
     if (seq === activeLoadSeq) {
       state.loading = false;
+      const preserve=view==='links'&&document.activeElement?.id==='links-search';
+      const position=preserve?document.activeElement.selectionStart:null;
       render();
+      if(preserve){const field=document.getElementById('links-search');field?.focus();if(position!==null)try{field?.setSelectionRange(position,position);}catch{}}
     }
   }
 }
 
-function switchView(view) {
+function switchView(view, fromHistory=false) {
+  const allowed=getNavSections().flatMap(g=>g.items.map(i=>i.id));
+  if(!allowed.includes(view))view='overview';
+  clearTimeout(catalogSearchTimer);
+  if(!fromHistory && location.hash!=='#'+view)history.pushState({view},'', '#'+view);
+  if(view!==state.activeView)window.scrollTo({top:0,behavior:'instant'});
   state.activeView = view;
   if (view === 'owner_bots') {
     state.selectedBotId = null;
     state.data.ownerBotDetail = null;
   }
   state.mobileNavOpen = false;
+  if (view === 'token') { ++activeLoadSeq;state.loading=false; }
   if (view !== 'token') {
     loadViewData(view);
   } else {
@@ -431,6 +453,7 @@ const NAV_ICONS = {
   premium_members: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>',
   owner_link_analytics: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
   owner_referrals: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M20 12v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><rect x="2" y="7" width="20" height="5" rx="1"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/></svg>',
+  owner_database: '<svg class="nav-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>',
   owner_delivery: '<svg class="nav-icon" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
 };
 
@@ -461,21 +484,17 @@ function getNavSections() {
     { id: 'token', label: 'Access Token', count: null },
   ];
 
-  const sections = [{ title: 'Workspace', items: creatorItems }];
-  if (state.user?.isOwner) {
-    sections.push({
-      title: 'Platform Owner',
-      items: [
-        { id: 'owner_kpis', label: 'Platform KPIs', count: null },
-        { id: 'owner_bots', label: 'All Delivery Bots', count: ov?.ownerSummary?.totalDeliveryBots ?? null },
-        { id: 'owner_withdrawals', label: 'Withdrawals Queue', count: ov?.ownerSummary?.pendingWithdrawals ?? null },
-        { id: 'owner_payments', label: 'Payments & Gateways', count: null },
-        { id: 'owner_link_analytics', label: 'Link Analytics', count: null },
-        { id: 'owner_referrals', label: 'Referrals', count: null },
-        { id: 'owner_delivery', label: 'Delivery & Auto-Delete', count: null },
-      ],
-    });
-  }
+  const byId=Object.fromEntries(creatorItems.map(i=>[i.id,i]));
+  const item=(id,label,count=null)=>({id,label,count});
+  const owner=state.user?.isOwner;
+  const sections=[
+    {title:'Overview',items:[byId.overview,...(owner?[item('owner_kpis','Platform metrics')]:[])]},
+    {title:'Bot management',items:[byId.setup,...(owner?[item('owner_bots','All delivery bots',ov?.ownerSummary?.totalDeliveryBots??null)]:[]),byId.channels,byId.broadcasts,byId.users]},
+    {title:'Content',items:[byId.links,...(owner?[item('owner_link_analytics','Link analytics')]:[])]},
+    {title:'Monetization',items:[byId.shorteners,byId.plans,byId.premium_members,...(owner?[item('owner_referrals','Referrals')]:[])]},
+    {title:'Finance',items:[byId.wallet,...(owner?[item('owner_payments','Payments & gateways'),item('owner_withdrawals','Withdrawals',ov?.ownerSummary?.pendingWithdrawals??null)]:[])]},
+    {title:'System',items:[...(owner?[item('owner_database','Database center'),item('owner_delivery','Delivery & auto-delete')]:[]),byId.token]}
+  ];
   return sections;
 }
 
@@ -500,7 +519,7 @@ function renderTokenGate() {
   appEl.innerHTML = `
     <div class="gate-shell">
       <header class="gate-header">
-        <span class="brand-mark">${BRAND_LOGO_SVG}<span class="brand-stack"><span>Filestore-adv</span><span class="brand-sub">Control Panel</span></span></span>
+        <span class="brand-mark">${BRAND_LOGO_SVG}<span class="brand-stack"><span>FileStore</span><span class="brand-sub">Control Panel</span></span></span>
         <div class="topbar-actions">
           <button type="button" class="icon-btn" id="btn-theme" aria-label="Toggle dark or light theme" title="${state.theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}">
             ${state.theme === 'dark' ? HEADER_ICONS.sun : HEADER_ICONS.moon}
@@ -593,8 +612,11 @@ function renderTokenGate() {
       state.token = raw;
       state.user = payload.user;
       state.botUsername = payload.botUsername || state.botUsername;
-      state.activeView = 'overview';
-      await loadViewData('overview');
+      const requested=location.hash.slice(1);
+      const valid=getNavSections().flatMap(g=>g.items.map(i=>i.id));
+      state.activeView=valid.includes(requested)?requested:'overview';
+      history.replaceState({view:state.activeView},'', '#'+state.activeView);
+      if(state.activeView==='token')render();else await loadViewData(state.activeView);
     } catch (err) {
       state.error = err.message || 'Token verification failed.';
       render();
@@ -602,17 +624,19 @@ function renderTokenGate() {
   });
 }
 
-function renderOverviewChart(overviewStats = {}) {
+function renderOverviewChart(overviewStats = {}, metric='opens') {
   const series = Array.isArray(overviewStats?.series) && overviewStats.series.length
     ? overviewStats.series
     : Array.from({ length: 7 }, (_, idx) => ({ label: `D${idx + 1}`, opens: 0, earningsMinor: 0 }));
 
-  const values = series.map((pt) => Number(pt.opens || 0));
+  const earnings=metric==='earnings';
+  const values = series.map((pt) => Number(earnings?pt.earningsMinor||0:pt.opens||0));
+  const chartValue=v=>earnings?formatInrHero(v):Number(v).toLocaleString();
   const rawMax = Math.max(...values, 0);
   const yMax = Math.max(4, Math.ceil(rawMax / 4) * 4);
   const w = 520;
   const h = 190;
-  const padL = 34;
+  const padL = earnings ? 72 : 44;
   const padR = 14;
   const padT = 32;
   const padB = 26;
@@ -652,11 +676,11 @@ function renderOverviewChart(overviewStats = {}) {
 
   return `
     <div class="chart-wrap">
-      <svg class="stats-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Link opens over time">
+      <svg class="stats-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${earnings?'Wallet earnings over time':'Link opens over time'}">
         <defs>
           <linearGradient id="fsAreaFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#22e3cb" stop-opacity="0.34"/>
-            <stop offset="100%" stop-color="#22e3cb" stop-opacity="0"/>
+            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.34"/>
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
           </linearGradient>
         </defs>
         ${yTicks.map((ratio) => {
@@ -664,22 +688,22 @@ function renderOverviewChart(overviewStats = {}) {
           const tickVal = Math.round(ratio * yMax);
           return `
             <line x1="${padL}" y1="${yPos.toFixed(1)}" x2="${w - padR}" y2="${yPos.toFixed(1)}" stroke="currentColor" stroke-opacity="0.09" stroke-width="1"/>
-            <text x="${padL - 8}" y="${(yPos + 3.5).toFixed(1)}" text-anchor="end" fill="currentColor" fill-opacity="0.48" font-size="10.5">${tickVal}</text>
+            <text x="${padL - 8}" y="${(yPos + 3.5).toFixed(1)}" text-anchor="end" fill="currentColor" fill-opacity="0.48" font-size="10.5">${esc(chartValue(tickVal))}</text>
           `;
         }).join('')}
         <path d="${areaPath}" fill="url(#fsAreaFill)"/>
-        <path d="${linePath}" fill="none" stroke="#22e3cb" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>
         ${peak.val > 0 ? `
           <line x1="${peak.x.toFixed(1)}" y1="${peak.y.toFixed(1)}" x2="${peak.x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="#22e3cb" stroke-opacity="0.35" stroke-dasharray="3 3"/>
           <g transform="translate(${tipX.toFixed(1)}, ${(tipY - 14).toFixed(1)})">
             <rect x="-34" y="-12" width="68" height="24" rx="7" fill="#0d1b2f" stroke="rgba(34,227,203,0.45)"/>
-            <text x="0" y="0" text-anchor="middle" fill="#f1f6ff" font-size="10" font-weight="700">${peak.val} opens</text>
+            <text x="0" y="0" text-anchor="middle" fill="#f1f6ff" font-size="10" font-weight="700">${esc(chartValue(peak.val))}${earnings?'':' opens'}</text>
             <text x="0" y="9" text-anchor="middle" fill="#7c93b2" font-size="8.5">${esc(peak.label)}</text>
           </g>
         ` : ''}
         ${coords.map((pt, idx) => (
           series.length <= 10 || idx === coords.length - 1 || pt === peak
-            ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${pt === peak && pt.val > 0 ? '4.5' : '3.2'}" fill="#22e3cb" stroke="#0b1526" stroke-width="1.5"/>`
+            ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${pt === peak && pt.val > 0 ? '4.5' : '3.2'}" fill="var(--accent)" stroke="var(--bg-surface)" stroke-width="1.5"><title>${esc(pt.label)}: ${esc(chartValue(pt.val))}</title></circle>`
             : ''
         )).join('')}
         ${coords.map((pt, idx) => (
@@ -692,6 +716,68 @@ function renderOverviewChart(overviewStats = {}) {
   `;
 }
 
+
+function panelMetric(label,value,icon,subtitle='',view='') {
+  return `<button type="button" class="v2-metric" ${view?'data-nav="'+view+'"':'disabled'}><span class="v2-metric-icon">${NAV_ICONS[icon]||''}</span><span class="v2-metric-label">${esc(label)}</span><strong>${esc(value)}</strong>${subtitle?`<span class="v2-metric-sub">${esc(subtitle)}</span>`:''}</button>`;
+}
+function renderDatabaseCenter(){
+ const d=state.data.databaseCenter;
+ if(!d)return state.loading?'<div class="surface">'+renderSkeletonRows(4)+'</div>':'<div class="surface"><div class="empty-state"><h3>Could not load database status</h3><button class="btn" data-refresh>Retry</button></div></div>';
+ const b=d.backup||{},healthy=d.database==='connected',busy=Boolean(b.busy);
+ const date=v=>v?esc(formatDateTime(v)):'Not recorded';
+ const size=v=>Number.isFinite(Number(v))&&v!=null?(Number(v)/1048576).toFixed(2)+' MiB':'—';
+ return `
+ <div class="v2-page-head"><div><div class="v2-eyebrow">Infrastructure</div><h1>Database center</h1><p>Monitor PostgreSQL, local runtime storage and encrypted backups.</p></div><button class="btn" data-refresh>Refresh status</button></div>
+ <div class="v2-metrics">${panelMetric('PostgreSQL',healthy?'Connected':d.database||'Unknown','owner_database',d.activeDatabase+' database')}${panelMetric('Eco mode',d.ecoMode?'Enabled':'Disabled','setup','Maintenance: '+d.maintenanceMinutes+' min')}${panelMetric('Runtime storage',d.runtimeStorage||'Not initialized','links','Local operational state')}${panelMetric('Standby',b.standbyConfigured?'Configured':'Not configured','owner_database','Recovery target')}</div>
+ <div class="v2-dashboard-grid">
+ <section class="surface"><div class="surface-header"><h2 class="surface-title">Encrypted Telegram backup</h2><span class="v2-status ${b.enabled?'ok':'warn'}"><span></span>${busy?'Operation running':b.enabled?'Enabled':'Not configured'}</span></div><div class="surface-body">
+ <div class="v2-health-row"><span>Last successful backup</span><strong>${date(b.lastSuccess)}</strong></div><div class="v2-health-row"><span>Schedule</span><strong>${b.intervalHours?esc(b.intervalHours)+' hours':'—'}</strong></div><div class="v2-health-row"><span>Catalog entries</span><strong>${Number(b.backups||0)}</strong></div>
+ ${b.lastError?'<div class="inline-error">Last backup failed. Check server logs.</div>':''}
+ <div class="v2-db-actions"><button class="btn btn-primary" id="btn-db-backup" ${!b.enabled||busy?'disabled':''}>Create backup</button><button class="btn" id="btn-db-restore" ${!b.enabled||busy||!b.standbyConfigured||b.active!=='primary'?'disabled':''}>Restore standby</button></div>
+ <p class="surface-meta">Backups contain encrypted database snapshots. Restore only to a fresh standby; switching requires deployment configuration or /dbswitch.</p>
+ ${b.lastRestore?'<div class="v2-health-row"><span>Last restore</span><strong>'+date(b.lastRestore.restoredAt)+'</strong></div>':''}
+ ${b.lastRestoreError?'<div class="inline-error">Last restore failed. Check server logs.</div>':''}
+ </div></section>
+ <section class="surface"><div class="surface-header"><h2 class="surface-title">Neon usage</h2></div><div class="surface-body"><p>Check compute, storage and free-tier quota directly in Neon. This panel does not poll Neon or estimate quota.</p><div class="v2-health-row"><span>Active database</span><strong>${esc(d.activeDatabase||'Unknown')}</strong></div><div class="v2-health-row"><span>Maintenance interval</span><strong>${esc(d.maintenanceMinutes)} min</strong></div><a href="https://console.neon.tech/" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open Neon Console ↗</a></div></section>
+ </div>
+ <section class="surface"><div class="surface-header"><h2 class="surface-title">Recent backups</h2></div><div class="surface-body">${(b.history||[]).length?(b.history||[]).map(x=>`<div class="v2-backup-row"><span><strong>${date(x.createdAt)}</strong><small>${esc(x.source||'PostgreSQL')} · ${size(x.totalBytes)}</small></span><button class="btn btn-sm" data-copy-url="${esc(x.manifestFileId||'')}" ${x.manifestFileId?'':'disabled'}>Copy manifest ID</button></div>`).join(''):'<p class="surface-meta">No cataloged backups yet.</p>'}</div></section>
+ `;
+}
+function renderOwnerOverview(d){
+ const owner=d.ownerSummary,sys=d.system||{},stats=d.overviewStats||{};
+ const healthy=sys.database==='connected',num=v=>Number(v||0).toLocaleString();
+ return `
+  <div class="v2-page-head"><div><div class="v2-eyebrow">Platform owner</div><h1>Overview</h1><p>Manage your platform, finances and delivery infrastructure.</p></div><span class="v2-status ${healthy?'ok':'warn'}"><span></span>${healthy?'Database connected':'Database status unknown'}</span></div>
+  <div class="v2-metrics">
+   ${panelMetric('Platform revenue',formatRevenue(owner.revenueByCurrency),'wallet',num(owner.paymentsApplied)+' applied payments','owner_payments')}
+   ${panelMetric('Tracked users',num(owner.trackedUsers),'users',num(owner.activePremium)+' active premium','users')}
+   ${panelMetric('Indexed files',num(d.counts?.files),'links','Manage content','links')}
+   ${panelMetric('Delivery bots',num(owner.totalDeliveryBots),'setup','Platform & creator bots','owner_bots')}
+  </div>
+  <div class="v2-dashboard-grid">
+   <section class="surface v2-chart-card"><div class="surface-header"><div><h2 class="surface-title">Traffic & earnings</h2><div class="surface-meta">Platform link activity · personal wallet earnings</div></div><select id="overview-days-select" class="select" aria-label="Date range" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div><div class="surface-body">
+    <div class="v2-chart-toolbar"><div><div class="v2-eyebrow">${state.filters.overviewMetric==='earnings'?'Wallet earnings':'Link opens'}</div><div class="v2-chart-value">${state.filters.overviewMetric==='earnings'?esc(formatInrHero(stats.totalEarningsMinor)):num(stats.totalOpens)}</div></div><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>
+    ${renderOverviewChart(stats,state.filters.overviewMetric)}
+    <div class="v2-chart-summary"><span><strong>${num(stats.uniqueViewers)}</strong> unique viewers</span><span><strong>${num(stats.totalOpens)}</strong> opens</span></div>
+   </div></section>
+   <section class="surface"><div class="surface-header"><h2 class="surface-title">Needs attention</h2></div><div class="surface-body v2-attention">
+    <button class="v2-attention-row" data-nav="owner_withdrawals"><span class="v2-metric-icon">${NAV_ICONS.owner_withdrawals}</span><span><strong>Pending withdrawals</strong><small>Review payout requests</small></span><b>${num(owner.pendingWithdrawals)}</b><span aria-hidden="true">›</span></button>
+    <button class="v2-attention-row" data-nav="owner_delivery"><span class="v2-metric-icon">${NAV_ICONS.owner_delivery}</span><span><strong>Delivery jobs</strong><small>Inspect queue & retries</small></span><span aria-hidden="true">›</span></button>
+    <button class="v2-attention-row" data-nav="owner_payments"><span class="v2-metric-icon">${NAV_ICONS.owner_payments}</span><span><strong>Payment gateways</strong><small>Manage transactions</small></span><span aria-hidden="true">›</span></button>
+   </div></section>
+   <section class="surface"><div class="surface-header"><h2 class="surface-title">Database & runtime</h2><button class="btn btn-sm" data-nav="owner_database">Database center ›</button></div><div class="surface-body">
+    <div class="v2-health-row"><span>PostgreSQL · ${esc(sys.activeDatabase||'primary')}</span><span class="${healthy?'status-ok':'status-warn'}">${healthy?'Connected':esc(sys.database||'Unknown')}</span></div>
+    <div class="v2-health-row"><span>Local runtime store</span><span class="status-muted">${esc(sys.runtimeStorage||'Not initialized')}</span></div>
+    <div class="v2-health-row"><span>Neon Eco Mode</span><span class="${sys.ecoMode?'status-ok':'status-muted'}">${sys.ecoMode?'Enabled':'Disabled'}</span></div>
+    <button class="btn btn-sm btn-primary v2-health-action" data-nav="owner_database">Manage encrypted backups</button>
+   </div></section>
+   <section class="surface"><div class="surface-header"><h2 class="surface-title">Workspace</h2></div><div class="surface-body v2-quick-actions">
+    ${[['setup','Delivery setup'],['channels','Storage channels'],['shorteners','Shortener cycle'],['broadcasts','Broadcasts'],['plans','Premium plans'],['wallet','My wallet']].map(([id,label])=>`<button class="v2-quick" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span><span aria-hidden="true">›</span></button>`).join('')}
+   </div></section>
+  </div>
+  ${d.generatedAt?`<div class="v2-updated">Snapshot: ${esc(formatDateTime(d.generatedAt))} · Refresh for latest values</div>`:''}
+ `;
+}
 function renderOverview() {
   const d = state.data.overview;
   if (state.loading && !d) {
@@ -701,6 +787,7 @@ function renderOverview() {
     return `<div class="surface"><div class="empty-state"><h3>Could not load overview</h3><p>${esc(state.error || 'Try refreshing the panel.')}</p><button class="btn btn-primary" data-refresh="1">Retry</button></div></div>`;
   }
 
+  if(d.isOwner&&d.ownerSummary)return renderOwnerOverview(d);
   const totalLinks = (d.counts.shareLinks || 0) + (d.counts.paidLinks || 0);
   const displayName = state.user.firstName || state.user.username || `User ${state.user.userId}`;
   const availableMinor = Number(d.wallet.availableMinor || 0);
@@ -840,7 +927,7 @@ function renderOverview() {
         <div class="surface-header">
           <div class="card-title-row">
             <span class="icon-badge icon-badge-teal">${NAV_ICONS.owner_kpis}</span>
-            <span>Statistics</span>
+            <span>Traffic &amp; earnings</span>
           </div>
           <select id="overview-days-select" class="select" style="width:auto; min-height:34px; padding:5px 10px; font-size:12.5px;" aria-label="Statistics timeframe">
             <option value="7" ${Number(ovStats.days) === 7 ? 'selected' : ''}>7 Days</option>
@@ -848,7 +935,8 @@ function renderOverview() {
           </select>
         </div>
         <div class="surface-body">
-          ${renderOverviewChart(ovStats)}
+          <div class="v2-chart-toolbar"><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>
+          ${renderOverviewChart(ovStats,state.filters.overviewMetric)}
           <div class="chart-footer-metrics">
             <div class="chart-metric">
               <span class="icon-badge icon-badge-teal">
@@ -1364,15 +1452,18 @@ function renderBroadcasts() {
 }
 
 function renderLinks() {
+  const filesView=state.filters.linksTab==='files';
   const d = state.data.links;
-  if (state.loading && !d) {
+  const pageData=filesView?state.data.files:d;
+  if (state.loading && !pageData) {
     return `<div class="surface">${renderSkeletonRows(6)}</div>`;
   }
-  const share = d?.shareLinks || [];
-  const paidF = d?.paidFileLinks || [];
-  const paidB = d?.paidBatchLinks || [];
+  const currentLinks=Array.isArray(d?.links)?d.links:[];
+  const share = currentLinks.filter(x=>x.kind==='share');
+  const paidF = currentLinks.filter(x=>x.kind==='paid_file');
+  const paidB = currentLinks.filter(x=>x.kind==='paid_batch');
   const files = state.data.files?.files || [];
-  const unusedCount = Number(state.data.files?.unusedCount ?? files.filter((f) => Number(f.linkCount || 0) === 0).length);
+
   const all = [
     ...share.map((r) => ({ ...r, typeLabel: r.linkType === 'batch' ? `Free Batch (${r.itemCount})` : 'Free Single', priceText: 'Free' })),
     ...paidF.map((r) => ({ ...r, typeLabel: 'Paid Single', priceText: formatMoney(r.priceMinor, r.currency) })),
@@ -1380,16 +1471,9 @@ function renderLinks() {
   ];
 
   const tab = state.filters.linksTab;
-  const search = state.filters.linksSearch.trim().toLowerCase();
-  const filtered = all.filter((item) => {
-    if (tab === 'share' && item.kind !== 'share') return false;
-    if (tab === 'paid' && item.kind === 'share') return false;
-    if (search && !`${item.title} ${item.code} ${item.typeLabel}`.toLowerCase().includes(search)) return false;
-    return true;
-  });
-  const filteredFiles = files.filter((f) => (
-    !search || `${f.fileName} ${f.fileCode} ${f.fileType}`.toLowerCase().includes(search)
-  ));
+  const filtered=all.sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  const filteredFiles=files;
+  const pagination=pageData?.pagination||{page:state.filters.catalogPage,hasMore:false};
   const mainBotUrl = state.botUsername ? safeHttpsUrl(`https://t.me/${state.botUsername}`) : '';
   const linkFeePct = !state.user?.isOwner && d?.platformFees?.enabled ? Number(d.platformFees.paidLinkFeePercent || 0) : 0;
   const linkFeeLabel = linkFeePct > 0 ? ` · Platform fee: ${Number.isInteger(linkFeePct) ? linkFeePct : Number(linkFeePct.toFixed(2))}% on paid sales` : '';
@@ -1401,7 +1485,7 @@ function renderLinks() {
         <p class="page-sub">Create in Telegram (/link, /Batch, /plink) · Manage &amp; clean here${esc(linkFeeLabel)}.</p>
       </div>
       <div class="page-actions">
-        ${unusedCount > 0 ? `<button class="btn btn-sm" id="clean-unused-files-btn">Clean Unused Files (${unusedCount})</button>` : ''}
+        ${filesView ? '<button class="btn btn-sm" id="clean-unused-files-btn">Clean unused files</button>' : ''}
         ${mainBotUrl ? `<a class="btn btn-primary" href="${esc(mainBotUrl)}" target="_blank" rel="noopener noreferrer">Create in @${esc(state.botUsername)} →</a>` : ''}
       </div>
     </div>
@@ -1409,18 +1493,18 @@ function renderLinks() {
     <div class="surface">
       <div class="toolbar">
         <div class="segmented" role="tablist">
-          <button class="seg-btn ${tab === 'all' ? 'active' : ''}" data-link-tab="all">All (${all.length})</button>
-          <button class="seg-btn ${tab === 'share' ? 'active' : ''}" data-link-tab="share">Free (${share.length})</button>
-          <button class="seg-btn ${tab === 'paid' ? 'active' : ''}" data-link-tab="paid">Paid (${paidF.length + paidB.length})</button>
-          <button class="seg-btn ${tab === 'files' ? 'active' : ''}" data-link-tab="files">Indexed Files (${files.length})</button>
+          <button class="seg-btn ${tab === 'all' ? 'active' : ''}" data-link-tab="all">All links</button>
+          <button class="seg-btn ${tab === 'share' ? 'active' : ''}" data-link-tab="share">Free</button>
+          <button class="seg-btn ${tab === 'paid' ? 'active' : ''}" data-link-tab="paid">Paid</button>
+          <button class="seg-btn ${tab === 'files' ? 'active' : ''}" data-link-tab="files">Files</button>
         </div>
-        <input id="links-search" class="input search-input" type="search" placeholder="${tab === 'files' ? 'Search files…' : 'Search links…'}" value="${esc(state.filters.linksSearch)}" />
+        <input id="links-search" class="input search-input" type="search" aria-label="Search entire catalog" placeholder="${tab === 'files' ? 'Search all files…' : 'Search all links…'}" value="${esc(state.filters.linksSearch)}" />
       </div>
 
       ${tab === 'files' ? (
         filteredFiles.length === 0 ? `
           <div class="empty-state">
-            <h3>No indexed files</h3>
+            <h3>${state.filters.linksSearch?'No matching files':'No indexed files'}</h3>
           </div>
         ` : `
           <div class="table-wrap">
@@ -1470,8 +1554,8 @@ function renderLinks() {
       ) : (
         filtered.length === 0 ? `
           <div class="empty-state">
-            <h3>No links yet</h3>
-            ${unusedCount > 0 ? `<p>${unusedCount} unused file(s) in Indexed Files.</p>` : ''}
+            <h3>${state.filters.linksSearch?'No matching links':'No links yet'}</h3>
+
           </div>
         ` : `
           <div class="table-wrap">
@@ -1516,6 +1600,7 @@ function renderLinks() {
           </div>
         `
       )}
+      <div class="v2-pagination"><button class="btn btn-sm" data-catalog-page="${Math.max(1,pagination.page-1)}" ${pagination.page<=1?'disabled':''}>‹ Previous</button><span>Page ${pagination.page} · ${filesView?files.length:all.length} shown</span><button class="btn btn-sm" data-catalog-page="${pagination.page+1}" ${!pagination.hasMore?'disabled':''}>Next ›</button></div>
     </div>
   `;
 }
@@ -3043,6 +3128,7 @@ function renderActiveView() {
     case 'owner_link_analytics': return renderOwnerLinkAnalytics();
     case 'owner_referrals': return renderOwnerReferrals();
     case 'owner_delivery': return renderOwnerDelivery();
+    case 'owner_database': return renderDatabaseCenter();
     default: return renderOverview();
   }
 }
@@ -3061,7 +3147,7 @@ function renderWorkspace() {
           <span class="brand-mark">
             ${BRAND_LOGO_SVG}
             <span class="brand-stack">
-              <span>Filestore-adv</span>
+              <span>FileStore</span>
               <span class="brand-sub">${state.user.isOwner ? 'Owner Panel' : 'Creator Panel'}</span>
             </span>
           </span>
@@ -3069,11 +3155,11 @@ function renderWorkspace() {
         </div>
 
         ${sections.map((sec) => `
-          <div class="sidebar-section">
-            <div class="sidebar-section-label">${esc(sec.title)}</div>
+          <details class="sidebar-section v2-nav-group" data-group="${esc(sec.title)}" ${sec.items.some(i=>i.id===state.activeView)||state.expandedGroups.has(sec.title)?'open':''}>
+            <summary class="sidebar-section-label">${esc(sec.title)}</summary>
             <div class="nav-list">
               ${sec.items.map((item) => `
-                <button type="button" class="nav-item ${state.activeView === item.id ? 'active' : ''}" data-nav="${item.id}">
+                <button type="button" class="nav-item ${state.activeView === item.id ? 'active' : ''}" data-nav="${item.id}" ${state.activeView===item.id?'aria-current="page"':''}>
                   <span class="nav-item-left">
                     ${NAV_ICONS[item.id] || ''}
                     <span>${esc(item.label)}</span>
@@ -3082,7 +3168,7 @@ function renderWorkspace() {
                 </button>
               `).join('')}
             </div>
-          </div>
+          </details>
         `).join('')}
 
         <div class="sidebar-footer">
@@ -3101,7 +3187,7 @@ function renderWorkspace() {
             <button type="button" class="icon-btn" id="btn-open-nav" aria-label="Open menu" title="Toggle menu">
               ${HEADER_ICONS.dots}
             </button>
-            <span class="brand-mark">${BRAND_LOGO_SVG}<span>Filestore-adv</span></span>
+            <span class="brand-mark">${BRAND_LOGO_SVG}<span>FileStore</span></span>
           </div>
           <div class="topbar-actions">
             <button type="button" class="icon-btn" id="btn-refresh" aria-label="Refresh view" title="Refresh">
@@ -3129,14 +3215,14 @@ function renderWorkspace() {
       <button type="button" class="mobile-nav-btn ${state.activeView === 'overview' ? 'active' : ''}" data-nav="overview">
         ${NAV_ICONS.overview}<span>Home</span>
       </button>
-      <button type="button" class="mobile-nav-btn ${state.activeView === 'setup' ? 'active' : ''}" data-nav="setup">
+      <button type="button" class="mobile-nav-btn ${state.activeView === (state.user.isOwner?'owner_bots':'setup') ? 'active' : ''}" data-nav="${state.user.isOwner?'owner_bots':'setup'}">
         ${NAV_ICONS.setup}<span>Bots</span>
       </button>
       <button type="button" class="mobile-nav-btn ${state.activeView === 'links' ? 'active' : ''}" data-nav="links">
         ${NAV_ICONS.links}<span>Links</span>
       </button>
-      <button type="button" class="mobile-nav-btn ${state.activeView === 'wallet' ? 'active' : ''}" data-nav="wallet">
-        ${NAV_ICONS.wallet}<span>Wallet</span>
+      <button type="button" class="mobile-nav-btn ${state.activeView === (state.user.isOwner?'owner_payments':'wallet') ? 'active' : ''}" data-nav="${state.user.isOwner?'owner_payments':'wallet'}">
+        ${NAV_ICONS.wallet}<span>${state.user.isOwner?'Payments':'Wallet'}</span>
       </button>
       <button type="button" class="mobile-nav-btn ${state.mobileNavOpen ? 'active' : ''}" id="btn-mobile-more">
         ${HEADER_ICONS.dots}<span>Menu</span>
@@ -3149,7 +3235,7 @@ function renderWorkspace() {
 
 function bindWorkspaceEvents() {
   document.getElementById('btn-theme')?.addEventListener('click', toggleTheme);
-  document.getElementById('btn-refresh')?.addEventListener('click', () => loadViewData(state.activeView));
+  document.getElementById('btn-refresh')?.addEventListener('click', () => loadViewData(state.activeView,true));
   document.getElementById('btn-sidebar-lock')?.addEventListener('click', () => lockPanel());
   document.getElementById('overview-days-select')?.addEventListener('change', (e) => {
     state.filters.overviewDays = Number(e.target.value) === 30 ? 30 : 7;
@@ -3174,12 +3260,21 @@ function bindWorkspaceEvents() {
     el.addEventListener('click', () => switchView(el.dataset.nav));
   });
   appEl.querySelectorAll('[data-refresh]').forEach((el) => {
-    el.addEventListener('click', () => loadViewData(state.activeView));
+    el.addEventListener('click', () => loadViewData(state.activeView,true));
   });
   appEl.querySelectorAll('[data-copy-url]').forEach((el) => {
     el.addEventListener('click', () => copyText(el.dataset.copyUrl, 'Copied to clipboard'));
   });
 
+  appEl.querySelectorAll('.v2-nav-group').forEach(el=>el.addEventListener('toggle',()=>{if(el.open)state.expandedGroups.add(el.dataset.group);else state.expandedGroups.delete(el.dataset.group);}));
+  appEl.querySelectorAll('[data-chart-metric]').forEach(el=>el.addEventListener('click',()=>{state.filters.overviewMetric=el.dataset.chartMetric;render();}));
+  document.getElementById('btn-db-backup')?.addEventListener('click',()=>openModal({title:'Create encrypted backup',bodyHtml:'<p>Start a PostgreSQL snapshot and send it to your configured private Telegram channel?</p>',submitLabel:'Start backup',onSubmit:async()=>{await api('/api/panel/owner/database/backup',{method:'POST'});toast('Backup started. Refresh to check progress.');await loadViewData('owner_database');}}));
+  document.getElementById('btn-db-restore')?.addEventListener('click',()=>openModal({title:'Inspect backup manifest',bodyHtml:'<div class="field"><label for="db-file-id" class="field-label">Telegram manifest file ID</label><input id="db-file-id" class="input" name="fileId" required maxlength="1024"></div>',submitLabel:'Inspect',onSubmit:async({fileId})=>{
+    const m=await api('/api/panel/owner/database/inspect',{method:'POST',body:{fileId}});
+    closeModal();
+    openModal({title:'Restore to fresh standby',bodyHtml:`<p>Backup: ${esc(formatDateTime(m.createdAt))} · ${esc(m.source)} · ${Number(m.parts)} parts.</p><p>Restore to the configured inactive standby, not the live database.</p><div class="field"><label for="db-confirm" class="field-label">Type CONFIRM</label><input id="db-confirm" class="input" name="confirmation" required autocomplete="off"></div>`,submitLabel:'Start restore',onSubmit:async({confirmation})=>{await api('/api/panel/owner/database/restore',{method:'POST',body:{fileId,confirmation}});toast('Restore started. Refresh to check progress.');await loadViewData('owner_database');}});
+    return false;
+  }}));
   // User and premium directory search/filter events
   const bindDirectorySearch = (inputId, view, buildUrl, saveValue) => {
     document.getElementById(inputId)?.addEventListener('input', (e) => {
@@ -3399,19 +3494,23 @@ function bindWorkspaceEvents() {
   appEl.querySelectorAll('[data-link-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       state.filters.linksTab = el.dataset.linkTab;
-      render();
+      state.filters.catalogPage=1;
+      state.data.links=null;state.data.files=null;
+      clearTimeout(catalogSearchTimer);
+      loadViewData('links');
     });
   });
   const linkSearch = document.getElementById('links-search');
   if (linkSearch) {
     linkSearch.addEventListener('input', (e) => {
       state.filters.linksSearch = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      const refreshed = document.getElementById('links-search');
-      if (refreshed) { refreshed.focus(); refreshed.setSelectionRange(pos, pos); }
+      ++activeLoadSeq;
+      state.filters.catalogPage=1;
+      clearTimeout(catalogSearchTimer);
+      catalogSearchTimer=setTimeout(()=>{if(state.activeView==='links')loadViewData('links');},400);
     });
   }
+  appEl.querySelectorAll('[data-catalog-page]').forEach(el=>el.addEventListener('click',()=>{state.filters.catalogPage=Number(el.dataset.catalogPage);loadViewData('links');}));
   appEl.querySelectorAll('[data-rename-link]').forEach((el) => {
     el.addEventListener('click', () => {
       const id = el.dataset.renameLink;
@@ -4666,7 +4765,8 @@ function render() {
 }
 
 (function bootstrap() {
-  document.documentElement.classList.add('dark');
+  document.documentElement.classList.toggle('dark',state.theme==='dark');
+  window.addEventListener('popstate',()=>{if(state.user&&state.token)switchView(location.hash.slice(1)||'overview',true);});
   render();
   loadMeta().then(() => {
     if (!state.user && state.botUsername) render();
