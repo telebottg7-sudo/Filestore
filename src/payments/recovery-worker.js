@@ -1,3 +1,4 @@
+import { ecoEnabled, maintenanceDelay, subscribeRuntimeSignal } from '../database/eco.js';
 import { applyVerifiedPayment } from './fulfillment-repository.js';
 import { notifyCreatorSale } from '../wallet/notifications.js';
 
@@ -57,6 +58,7 @@ export function startPaymentRecoveryWorker(pool, logger, telegram = null, interv
   let running = false;
   let timer = null;
   let idleDelayMs = MIN_IDLE_DELAY_MS;
+  let unsubscribe, wakePending = false;
   const maxIdleDelayMs = Math.max(MIN_IDLE_DELAY_MS, Math.min(MAX_IDLE_DELAY_MS, Number(intervalMs) || MAX_IDLE_DELAY_MS));
 
   function schedule(delayMs) {
@@ -70,6 +72,7 @@ export function startPaymentRecoveryWorker(pool, logger, telegram = null, interv
     if (stopped || running) return;
     running = true;
     let activity = 0;
+    let nextRecoveryDelay = null;
     try {
       const pending = await pool.query(
         `SELECT id,user_telegram_id,purpose,method,recovery_attempts
@@ -103,24 +106,35 @@ export function startPaymentRecoveryWorker(pool, logger, telegram = null, interv
         }
       }
       activity += await notifyRecoveredPayments(pool, logger, telegram);
+      if (ecoEnabled(pool) && !activity) {
+        const { rows } = await pool.query("SELECT MIN(recovery_next_at) AS next_at FROM payment_transactions WHERE status='verified'");
+        if (rows[0]?.next_at) nextRecoveryDelay = Math.max(MIN_IDLE_DELAY_MS, new Date(rows[0].next_at).getTime() - Date.now());
+        // Unsent notifications may be waiting for a claim lease to expire.
+        const pending = await pool.query("SELECT 1 FROM payment_transactions WHERE status='applied' AND recovery_notification_required=TRUE AND recovery_notification_sent_at IS NULL AND recovery_notification_attempts < $1 LIMIT 1", [MAX_NOTIFICATION_ATTEMPTS]);
+        if (pending.rowCount) nextRecoveryDelay = Math.min(nextRecoveryDelay ?? Infinity, maxIdleDelayMs);
+      }
     } catch (error) {
       logger.error({ error: error.message }, 'Payment recovery scan failed');
+      nextRecoveryDelay = maxIdleDelayMs;
     } finally {
       running = false;
-      if (activity > 0) {
+      if (activity > 0 || wakePending) {
+        wakePending = false;
         idleDelayMs = MIN_IDLE_DELAY_MS;
         schedule(MIN_IDLE_DELAY_MS);
       } else {
         idleDelayMs = Math.min(maxIdleDelayMs, Math.max(MIN_IDLE_DELAY_MS, idleDelayMs * 2));
-        schedule(idleDelayMs);
+        schedule(ecoEnabled(pool) ? Math.min(maintenanceDelay(pool, idleDelayMs), nextRecoveryDelay ?? Infinity) : idleDelayMs);
       }
     }
   }
 
+  if (ecoEnabled(pool)) unsubscribe = subscribeRuntimeSignal('payment-verified', () => { if (running) wakePending = true; else schedule(MIN_IDLE_DELAY_MS); });
   void tick();
   return {
     stop() {
       stopped = true;
+      unsubscribe?.();
       clearTimeout(timer);
     },
   };

@@ -1,3 +1,4 @@
+import { ecoEnabled, maintenanceDelay, subscribeRuntimeSignal } from '../database/eco.js';
 import { randomUUID } from 'node:crypto';
 import {
   claimDueDeletion,
@@ -19,6 +20,8 @@ export function createAutoDeleteWorker(bot, pool, logger, identity) {
   let stopped = true;
   let busy = false;
   let idleDelay = MIN_IDLE_DELAY_MS;
+  let unsubscribe, pendingWake = false;
+  const wake = (target) => { if (target !== identity || stopped) return; if (busy) pendingWake = true; else schedule(250); };
 
   function schedule(delay) {
     if (stopped) return;
@@ -55,16 +58,18 @@ export function createAutoDeleteWorker(bot, pool, logger, identity) {
       }
 
       idleDelay = processed > 0 ? MIN_IDLE_DELAY_MS : Math.min(MAX_IDLE_DELAY_MS, idleDelay * 2);
-      const nextDueDelay = await getNextScheduledDeletionDelay(pool, identity, MAX_IDLE_DELAY_MS);
+      const limit = ecoEnabled(pool) ? maintenanceDelay(pool, MAX_IDLE_DELAY_MS) : MAX_IDLE_DELAY_MS;
+      const nextDueDelay = await getNextScheduledDeletionDelay(pool, identity, limit);
       // Schedule closer to known due work, while retaining bounded fallback checks.
       const delay = processed > 0 ? MIN_IDLE_DELAY_MS : Math.max(idleDelay, nextDueDelay);
-      schedule(Math.min(MAX_IDLE_DELAY_MS, delay));
+      schedule(ecoEnabled(pool) ? Math.min(limit, nextDueDelay) : Math.min(MAX_IDLE_DELAY_MS, delay));
     } catch (error) {
       logger.error({ error: error.message }, 'Auto-delete worker poll failed');
       idleDelay = Math.min(MAX_IDLE_DELAY_MS, idleDelay * 2);
       schedule(idleDelay);
     } finally {
       busy = false;
+      if (pendingWake) { pendingWake = false; schedule(250); }
     }
   }
 
@@ -73,11 +78,13 @@ export function createAutoDeleteWorker(bot, pool, logger, identity) {
       if (!stopped) return;
       stopped = false;
       idleDelay = MIN_IDLE_DELAY_MS;
+      if (ecoEnabled(pool)) unsubscribe = subscribeRuntimeSignal('deletion-scheduled', wake);
       void poll();
       logger.info({ identity, maxIdleDelayMs: MAX_IDLE_DELAY_MS }, 'Auto-delete adaptive worker started');
     },
     stop() {
       stopped = true;
+      unsubscribe?.();
       if (timer) clearTimeout(timer);
       timer = undefined;
     },

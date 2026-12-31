@@ -60,10 +60,9 @@ export async function listFailedScheduledDeletions(pool, limit = 15) {
 
 export async function getNextScheduledDeletionDelay(pool, identity, maxDelayMs = 60_000) {
   const result = await pool.query(
-    `SELECT MIN(GREATEST(delete_at, COALESCE(retry_after, delete_at))) AS next_at
+    `SELECT MIN(GREATEST(delete_at, COALESCE(retry_after, delete_at), CASE WHEN status = 'processing' THEN COALESCE(locked_until, delete_at) ELSE delete_at END)) AS next_at
      FROM scheduled_message_deletions
-     WHERE delivery_bot_identity = $1 AND status IN ('pending', 'processing')
-       AND (status = 'pending' OR locked_until IS NULL OR locked_until <= NOW())`,
+     WHERE delivery_bot_identity = $1 AND status IN ('pending', 'processing')`,
     [identity],
   );
   const nextAt = result.rows[0]?.next_at;

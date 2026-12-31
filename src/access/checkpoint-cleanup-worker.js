@@ -1,3 +1,4 @@
+import { maintenanceTimer } from '../database/eco.js';
 import { expireCheckpointSessions } from './checkpoint-engine.js';
 
 export function startCheckpointSessionCleanup(pool, logger, intervalMs = 10 * 60 * 1000) {
@@ -16,12 +17,11 @@ export function startCheckpointSessionCleanup(pool, logger, intervalMs = 10 * 60
     }
   }
   void sweep();
-  const timer = setInterval(() => void sweep(), intervalMs);
-  timer.unref?.();
+  const stopTimer = maintenanceTimer(pool, () => void sweep(), intervalMs);
   return {
     stop() {
       stopped = true;
-      clearInterval(timer);
+      stopTimer();
     },
   };
 }

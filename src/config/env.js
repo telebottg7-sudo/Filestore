@@ -62,10 +62,13 @@ export function loadDatabaseConfig(source = process.env) {
 
 export function loadRuntimeConfig(source = process.env) {
   const port = Number(source.FILESTORE_PORT) || 3000;
+  const ecoMode = !['false','0','off'].includes(String(source.DATABASE_ECO_MODE ?? 'true').toLowerCase().trim());
+  const ecoMaintenanceMinutes = Math.max(10, Math.min(120, Number(source.DATABASE_ECO_INTERVAL_MINUTES) || 30));
+  const runtimeSqlitePath = String(source.RUNTIME_SQLITE_PATH ?? './data/filestore-runtime.sqlite').trim();
   const appUrl = String(source.APP_URL ?? '').trim();
   try {
     const strict = loadConfig(source);
-    return Object.freeze({ ...strict, port, appUrl, previewMode: false, missingEnv: Object.freeze([]) });
+    return Object.freeze({ ...strict, port, appUrl, ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath, previewMode: false, missingEnv: Object.freeze([]) });
   } catch {
     const mainBotToken = normalizeSecret(source.MAIN_BOT_TOKEN);
     const missingEnv = [];
@@ -81,6 +84,7 @@ export function loadRuntimeConfig(source = process.env) {
       logLevel,
       port,
       appUrl,
+      ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath,
       mainBotToken,
       deliveryBotToken: normalizeSecret(source.DELIVERY_BOT_TOKEN),
       databaseUrl: String(source.DATABASE_URL ?? '').trim(),

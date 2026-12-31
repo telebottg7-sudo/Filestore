@@ -1,3 +1,5 @@
+import { ecoEnabled, maintenanceTimer } from '../database/eco.js';
+import { createRuntimeStore } from '../database/runtime-store.js';
 import { Telegraf } from 'telegraf';
 import { encryptBotToken, decryptBotToken } from '../security/token-encryption.js';
 import { createDeliveryBot, DELIVERY_BOT_MENU_COMMANDS } from './bot.js';
@@ -27,7 +29,8 @@ export function createDeliveryBotManager(config, logger, pool) {
   const runtimes = new Map();
   let mainBotId;
   let mainBotUsername = normalizeMainBotUsername(config?.mainBotUsername);
-  let healthTimer;
+  let healthTimer, stopMaintenance, healthBusy = false, syncPending = false;
+  const localHealth = createRuntimeStore(ecoEnabled(pool) ? config.runtimeSqlitePath : '', logger);
 
   async function validateToken(token) {
     const tester = new Telegraf(token);
@@ -202,6 +205,7 @@ export function createDeliveryBotManager(config, logger, pool) {
     entry.runtime.stopWorker();
     try { entry.runtime.bot.stop('managed runtime stop'); } catch {}
     runtimes.delete(String(id));
+    localHealth.remove(id);
   }
 
   async function startRuntime(record) {
@@ -228,6 +232,7 @@ export function createDeliveryBotManager(config, logger, pool) {
       });
       if (!runtime) throw new Error('Delivery runtime could not be created');
       await launchTelegramBot(runtime.bot, (error) => {
+        localHealth.record(id, 'error');
         logger.error({ botId: record.telegram_bot_id, error: error.message }, 'Delivery Bot polling stopped unexpectedly');
         pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [record.id, String(error.message).slice(0, 500)]).then(invalidateDeliveryBotCache).catch(() => {});
       });
@@ -246,6 +251,7 @@ export function createDeliveryBotManager(config, logger, pool) {
         runtime.startBroadcastWorker?.(record.id);
       }
       await pool.query("UPDATE delivery_bots SET runtime_status = 'running', last_health_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = $1", [record.id]);
+      localHealth.record(id, 'running');
       invalidateDeliveryBotCache();
       logger.info({ botId: record.telegram_bot_id, username: record.username, ownerTelegramId }, 'Delivery Bot runtime started');
       return runtimes.get(id);
@@ -351,6 +357,7 @@ export function createDeliveryBotManager(config, logger, pool) {
     const runtime = runtimes.get(String(id));
     runtime?.runtime.stopWorker();
     if (runtime) runtime.paused = true;
+    localHealth.remove(id);
     await pool.query("UPDATE delivery_bots SET runtime_status = 'paused', updated_at = NOW() WHERE id = $1", [id]);
     invalidateDeliveryBotCache();
     if (record.role === 'primary') await ensurePrimary(scopeOwner);
@@ -370,6 +377,7 @@ export function createDeliveryBotManager(config, logger, pool) {
     invalidateDeliveryBotCache();
     const runtimeEntry = runtimes.get(String(id));
     if (runtimeEntry) runtimeEntry.paused = false;
+    localHealth.record(id, 'running');
     if (record.role === 'primary' || scopeOwner !== null) {
       await runtime.runtime.startWorker({ deliveryBotId: record.id, includeGlobal: scopeOwner === null && record.role === 'primary' });
     }
@@ -412,21 +420,43 @@ export function createDeliveryBotManager(config, logger, pool) {
     return { bot: info, checks: [...storage, ...forceSub] };
   }
 
-  async function healthCheck() {
-    for (const [id, entry] of runtimes) {
-      if (entry.paused) continue;
-      try {
-        await entry.runtime.bot.telegram.getMe();
-        await pool.query("UPDATE delivery_bots SET runtime_status = 'running', last_health_at = NOW(), last_error = NULL WHERE id = $1", [id]);
-        invalidateDeliveryBotCache();
-      } catch (error) {
-        entry.runtime.stopWorker();
-        await pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [id, error.message.slice(0, 500)]);
-        invalidateDeliveryBotCache();
-        logger.warn({ botId: entry.botId, error: error.message }, 'Delivery Bot health check failed');
+  async function healthCheck(sync = false) {
+    if (healthBusy) { syncPending ||= sync; return; }
+    healthBusy = true;
+    let changed = false;
+    try {
+      for (const [id, entry] of runtimes) {
+        if (entry.paused) continue;
+        const previous = localHealth.get(id)?.status;
+        let failure = null;
+        try { await entry.runtime.bot.telegram.getMe(); }
+        catch (error) { failure = error; }
+        if (runtimes.get(id) !== entry || entry.paused) continue;
+        const status = failure ? 'error' : 'running';
+        const mustSync = !ecoEnabled(pool) || sync || previous !== status;
+        if (failure && previous !== 'error') {
+          entry.runtime.stopWorker();
+          logger.warn({ botId: entry.botId, error: failure.message }, 'Delivery Bot health check failed');
+        }
+        if (mustSync) {
+          if (failure) {
+            await pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [id, String(failure.message).slice(0, 500)]);
+          } else {
+            await pool.query("UPDATE delivery_bots SET runtime_status = 'running', last_health_at = NOW(), last_error = NULL WHERE id = $1", [id]);
+          }
+          invalidateDeliveryBotCache();
+          changed = true;
+        }
+        localHealth.record(id, status);
+      }
+      if (!ecoEnabled(pool) || sync || changed) await ensurePrimary(null);
+    } finally {
+      healthBusy = false;
+      if (syncPending) {
+        syncPending = false;
+        if (healthTimer) void healthCheck(true).catch(error => logger.error({ error: error.message }, 'Delivery Bot health sync failed'));
       }
     }
-    await ensurePrimary(null);
   }
 
   function setMainBotUsername(username) {
@@ -452,14 +482,18 @@ export function createDeliveryBotManager(config, logger, pool) {
     await ensurePrimary(null);
     healthTimer = setInterval(() => void healthCheck().catch((error) => logger.error({ error: error.message }, 'Delivery Bot health check loop failed')), 60_000);
     healthTimer.unref?.();
+    if (ecoEnabled(pool)) stopMaintenance = maintenanceTimer(pool, () => void healthCheck(true).catch(error => logger.error({ error: error.message }, 'Delivery Bot health sync failed')), 60_000);
   }
 
   async function stopAll() {
     if (healthTimer) clearInterval(healthTimer);
     healthTimer = undefined;
+    stopMaintenance?.();
+    stopMaintenance = undefined;
     for (const id of [...runtimes.keys()]) stopRuntime(id);
     await pool.query("UPDATE delivery_bots SET runtime_status = 'offline', updated_at = NOW() WHERE runtime_status <> 'paused'").catch(() => {});
     invalidateDeliveryBotCache();
+    localHealth.close();
   }
 
   async function setPriority(id, priority, ownerId = undefined) {
@@ -505,6 +539,6 @@ export function createDeliveryBotManager(config, logger, pool) {
     });
   }
 
-  return { startAll, stopAll, addToken, replaceToken, pause, resume, restart, remove, promotePrimary, setPriority, setEnabled, setMainBotUsername, test, list };
+  return { startAll, stopAll, addToken, replaceToken, pause, resume, restart, remove, promotePrimary, setPriority, setEnabled, setMainBotUsername, test, list, getRuntimeHealthSummary: () => localHealth.summary() };
 }
 

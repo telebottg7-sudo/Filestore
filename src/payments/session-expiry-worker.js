@@ -1,3 +1,4 @@
+import { maintenanceTimer } from '../database/eco.js';
 export async function expirePendingPaymentSessions(pool, limit = 500) {
   const safeLimit = Math.max(1, Math.min(2000, Number(limit) || 500));
   const { rows } = await pool.query(
@@ -29,8 +30,7 @@ export function startPaymentSessionExpiryWorker(pool, logger, intervalMs = 60_00
       logger.error({ error: error.message }, 'Payment session expiry sweep failed');
     } finally { running = false; }
   }
-  const timer = setInterval(() => void tick(), intervalMs);
-  timer.unref?.();
+  const stopTimer = maintenanceTimer(pool, () => void tick(), intervalMs);
   void tick();
-  return { stop() { stopped = true; clearInterval(timer); } };
+  return { stop() { stopped = true; stopTimer(); } };
 }

@@ -1,3 +1,4 @@
+import { maintenanceTimer } from '../database/eco.js';
 import {
   claimNextDeliveryJob,
   getDeliverySource,
@@ -113,15 +114,14 @@ export function createDeliveryWorker(bot, pool, logger, identity, workerOptions 
       unsubscribeWake = subscribeDeliveryWorkerWake(wake);
       // A single low-frequency safety scan catches missed in-process signals and
       // recovers abandoned leases. This replaces the old 1.5s constant polling.
-      recoveryTimer = setInterval(() => wake('safety-scan'), RECOVERY_INTERVAL_MS);
-      recoveryTimer.unref?.();
+      recoveryTimer = maintenanceTimer(pool, () => wake('safety-scan'), RECOVERY_INTERVAL_MS);
       void run(); // process jobs already pending after a restart
       logger.info({ identity, fallbackIntervalMs: RECOVERY_INTERVAL_MS }, 'Event-driven delivery worker started');
     },
     wake,
     stop() {
       stopped = true;
-      if (recoveryTimer) clearInterval(recoveryTimer);
+      recoveryTimer?.();
       recoveryTimer = undefined;
       unsubscribeWake?.();
       unsubscribeWake = undefined;

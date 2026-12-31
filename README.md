@@ -167,3 +167,28 @@ npm run dev
 - **`409 Conflict` from Telegram**: Another instance is still polling with the same bot token. Stop any local dev session or old deployment before starting the new host.
 - **Database falls back to `mocked`**: Check that `DATABASE_URL` includes `?sslmode=require` (required by Neon, Supabase, and Aiven) and that the database is reachable from your host.
 - **Web Panel port mismatch on PaaS**: Make sure `FILESTORE_PORT` matches the HTTP port expected by your hosting platform (for example `8000` on Koyeb or `10000` on Render).
+
+## Neon Eco Mode and local SQLite
+
+On a single FileStore instance, `DATABASE_ECO_MODE=true` (default) groups idle maintenance at
+`DATABASE_ECO_INTERVAL_MINUTES=30` minute wall-clock boundaries (configurable 10–120).
+Delivery and broadcast creation keep their existing immediate wake signals. Newly scheduled
+message deletions wake the owning worker; active FamPay checkouts continue their normal 20s
+verification loop. Verified payments signal the recovery worker, which schedules retries for
+their due times. Startup scans still recover persisted work. Idle fallback/recovery scans may
+take up to the configured maintenance interval. Payment-session and checkpoint expiry cleanup
+is batched; access/checkout validity still uses expiration timestamps.
+
+PostgreSQL remains **required** and owns all files, users, permissions, delivery and deletion
+jobs, payment transactions, wallet balances, and tokens. SQLite stores only replaceable bot
+heartbeat/runtime state at `RUNTIME_SQLITE_PATH=./data/filestore-runtime.sqlite`. Successful
+heartbeat checks no longer write PostgreSQL every minute; status transitions and maintenance
+sync still do. A newer Node.js 22 release with built-in node:sqlite is recommended. If SQLite
+cannot open, runtime health falls back to memory without affecting PostgreSQL. The local
+runtime state is rebuilt on restart and has no financial value; it does not need Telegram backup.
+No data migration or new PostgreSQL schema is required.
+
+Set `DATABASE_ECO_MODE=false` to restore the original polling cadence. Use one service
+instance per bot token (wake signals are in-process). Monitor `/health` for eco mode and local
+runtime storage. This endpoint performs no PostgreSQL query. Actual Neon usage depends on
+traffic, pending work, maintenance activity and compute sizing; no fixed savings are guaranteed.

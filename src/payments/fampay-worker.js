@@ -1,12 +1,24 @@
+import { ecoEnabled, maintenanceDelay, subscribeRuntimeSignal } from '../database/eco.js';
 import { scanPendingFamPaySessions } from './fampay.js';
 
 export function startFamPayVerificationWorker(pool, config, logger, telegram, botId = null, intervalMs = 20_000) {
   let stopped = false;
   let running = false;
+  let timer, unsubscribe, wakePending = false, scheduledAt = 0;
+  function schedule(delay) {
+    if (stopped) return;
+    const due = Date.now() + delay;
+    if (scheduledAt && scheduledAt <= due) return;
+    clearTimeout(timer);
+    scheduledAt = due;
+    timer = setTimeout(() => { scheduledAt = 0; void tick(); }, delay);
+    timer.unref?.();
+  }
 
   async function tick() {
     if (stopped || running) return;
     running = true;
+    let nextDelay = intervalMs;
     try {
       const settled = await scanPendingFamPaySessions(pool, config, logger);
       for (const item of settled) {
@@ -29,19 +41,31 @@ export function startFamPayVerificationWorker(pool, config, logger, telegram, bo
           logger?.warn({ userId: session.user_telegram_id, error: notifyErr.message }, 'FamPay activation notification failed');
         }
       }
+      if (ecoEnabled(pool)) {
+        const { rows } = await pool.query("SELECT EXISTS (SELECT 1 FROM payment_sessions WHERE method='fampay' AND status='pending' AND expires_at > NOW()) AS active");
+        if (!rows[0]?.active) nextDelay = maintenanceDelay(pool, intervalMs);
+      }
     } catch (error) {
       logger?.warn({ error: error.message }, 'FamPay background verification tick failed');
     } finally {
       running = false;
+      if (ecoEnabled(pool)) { schedule(wakePending ? intervalMs : nextDelay); wakePending = false; }
     }
   }
 
-  const timer = setInterval(() => void tick(), intervalMs);
-  timer.unref?.();
+  if (ecoEnabled(pool)) {
+    unsubscribe = subscribeRuntimeSignal('fampay-checkout', () => { if (running) wakePending = true; else schedule(intervalMs); });
+    void tick();
+  } else {
+    timer = setInterval(() => void tick(), intervalMs);
+    timer.unref?.();
+  }
   return {
     stop() {
       stopped = true;
+      unsubscribe?.();
       clearInterval(timer);
+      clearTimeout(timer);
     },
   };
 }

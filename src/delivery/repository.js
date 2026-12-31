@@ -1,3 +1,4 @@
+import { signalRuntime } from '../database/eco.js';
 import { wakeDeliveryWorkers } from './wake.js';
 
 export async function createSingleDeliveryJob(pool, requesterTelegramId, fileId, requestedBy = requesterTelegramId, deliveryBotId = null) {
@@ -135,6 +136,7 @@ export async function finishDelivery(pool, claim, deliveredMessageId, workerIden
     }
     await client.query("UPDATE delivery_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM delivery_items WHERE job_id = $1 AND status = 'pending') THEN 'pending' ELSE 'completed' END, locked_by = NULL, locked_until = NULL, completed_at = CASE WHEN EXISTS (SELECT 1 FROM delivery_items WHERE job_id = $1 AND status = 'pending') THEN NULL ELSE NOW() END, updated_at = NOW() WHERE id = $1", [claim.jobId]);
     await client.query('COMMIT');
+    if (autoDeleteMinutes > 0) signalRuntime('deletion-scheduled', workerIdentity);
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

@@ -1,3 +1,4 @@
+import { signalRuntime } from '../database/eco.js';
 import { ImapFlow } from 'imapflow';
 import QRCode from 'qrcode';
 import { encryptBotToken, decryptBotToken } from '../security/token-encryption.js';
@@ -424,6 +425,7 @@ export async function createFamPayCheckout(pool, config, { userId, purpose, targ
   const existing = await findReusableFamPaySession(pool, { userId, purpose, target });
   const sameBaseAmount = existing?.metadata?.baseAmountMinor === undefined || Number(existing.metadata.baseAmountMinor) === baseMinor;
   if (existing && sameBaseAmount && existing.provider_checkout_url && (!existing.metadata?.upiId || existing.metadata.upiId === fpConfig.upiId)) {
+    signalRuntime('fampay-checkout');
     const qrBuffer = await generateUpiQrBuffer(existing.provider_checkout_url);
     return {
       session: existing,
@@ -514,6 +516,7 @@ export async function createFamPayCheckout(pool, config, { userId, purpose, targ
     client.release();
   }
 
+  signalRuntime('fampay-checkout');
   const qrBuffer = await generateUpiQrBuffer(session.provider_checkout_url);
   return {
     session,

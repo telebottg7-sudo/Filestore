@@ -127,6 +127,8 @@ export function startHttpServer(state, logger) {
       delivery: state.delivery ?? 'standby',
       deliveryError: state.deliveryError ?? null,
       missingEnv: state.missingEnv ?? [],
+      databaseEcoMode: state.pool?.ecoMode === true,
+      runtimeStorage: state.deliveryManager?.getRuntimeHealthSummary?.().storage ?? null,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       timestamp: new Date().toISOString(),
     };

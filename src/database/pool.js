@@ -27,12 +27,14 @@ export function createDatabasePool(config) {
     pool = new Pool({
       connectionString: config.databaseUrl,
       max: 20,
-      idleTimeoutMillis: 60_000,
+      idleTimeoutMillis: config.ecoMode ? 10_000 : 60_000,
       connectionTimeoutMillis: 10_000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,
       application_name: 'filestore',
     });
+    pool.ecoMode = config.ecoMode === true;
+    pool.ecoMaintenanceMs = (config.ecoMaintenanceMinutes || 30) * 60_000;
     pool.on('error', (error) => {
       // Pool-level errors may occur on idle clients; avoid leaking connection details.
       console.error('[FileStore] PostgreSQL pool error:', error.message);

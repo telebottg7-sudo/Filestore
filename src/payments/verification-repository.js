@@ -1,3 +1,4 @@
+import { signalRuntime } from '../database/eco.js';
 import { createHash } from 'node:crypto';
 
 const METHODS = new Set(['fampay', 'telegram_stars', 'stripe', 'crypto']);
@@ -139,6 +140,7 @@ export async function recordVerifiedPayment(pool, payment) {
       [sessionId],
     );
     await client.query('COMMIT');
+    signalRuntime('payment-verified');
     return { duplicate: false, transaction: inserted.rows[0] };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}

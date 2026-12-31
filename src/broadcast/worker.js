@@ -1,3 +1,4 @@
+import { maintenanceTimer } from '../database/eco.js';
 import { subscribeDeliveryWorkerWake } from '../delivery/wake.js';
 import { claimCreatorBroadcast, claimBroadcastRecipients, markBroadcastRecipient, getBroadcastState, finalizeCreatorBroadcast } from './repository.js';
 
@@ -76,5 +77,5 @@ export function createCreatorBroadcastWorker(telegram,pool,logger,deliveryBotId,
  }
  async function run(){if(stopped)return;if(busy){pending=true;return;}busy=true;pending=false;try{while(!stopped){const had=await processOne();if(!had)break;}}catch(e){logger.error({botId,error:sanitizeError(e?.message)},'Broadcast worker loop error');}finally{busy=false;if(!stopped&&pending)void run();}}
  function wake(){if(stopped)return;pending=true;if(!busy)void run();}
- return {start(){if(!stopped)return;stopped=false;unsubscribe=subscribeDeliveryWorkerWake(wake);timer=setInterval(wake,60000);timer.unref?.();void (async()=>{await pool.query("UPDATE creator_broadcasts SET status='pending' WHERE delivery_bot_id=$1 AND status='processing'",[botId]);await pool.query("UPDATE creator_broadcast_recipients SET status='pending' WHERE broadcast_id IN (SELECT id FROM creator_broadcasts WHERE delivery_bot_id=$1) AND status='sending'",[botId]);await run();})().catch(e=>logger.warn({botId,error:sanitizeError(e?.message)},'Broadcast recovery failed'));logger.info({botId},'Creator broadcast worker started');},stop(){stopped=true;if(timer)clearInterval(timer);timer=undefined;unsubscribe?.();unsubscribe=undefined;}};
+ return {start(){if(!stopped)return;stopped=false;unsubscribe=subscribeDeliveryWorkerWake(wake);timer=maintenanceTimer(pool,wake,60000);void (async()=>{await pool.query("UPDATE creator_broadcasts SET status='pending' WHERE delivery_bot_id=$1 AND status='processing'",[botId]);await pool.query("UPDATE creator_broadcast_recipients SET status='pending' WHERE broadcast_id IN (SELECT id FROM creator_broadcasts WHERE delivery_bot_id=$1) AND status='sending'",[botId]);await run();})().catch(e=>logger.warn({botId,error:sanitizeError(e?.message)},'Broadcast recovery failed'));logger.info({botId},'Creator broadcast worker started');},stop(){stopped=true;timer?.();timer=undefined;unsubscribe?.();unsubscribe=undefined;}};
 }
