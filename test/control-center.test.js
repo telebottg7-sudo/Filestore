@@ -205,6 +205,7 @@ test('Control Center payment gateways and Telegram Stars pricing setup work clea
     last_test_error: null,
   };
   const pool = {
+    connect:async()=>({query:(...args)=>pool.query(...args),release(){}}),
     query: async (sql, args = []) => {
       if (sql.includes('SELECT method, is_enabled, public_config')) {
         return {

@@ -870,8 +870,8 @@ test('overview API returns 7/30-day overviewStats series and recentActivity, and
   }
 
   const appJsSrc = await readFile(new URL('../src/web/public/app.js', import.meta.url), 'utf8');
-  assert.match(appJsSrc, /class="hero-banner"/);
-  assert.match(appJsSrc, /class="wallet-hero-card"/);
+  assert.match(appJsSrc, /class="v2-page-head v2-creator-head"/);
+  assert.match(appJsSrc, /class="v2-creator-balance"/);
   assert.match(appJsSrc, /id="overview-days-select"/);
   assert.match(appJsSrc, /recentActivity/);
   assert.doesNotMatch(appJsSrc, /Go Premium|Upgrade Now|Upgrade to Premium/i);

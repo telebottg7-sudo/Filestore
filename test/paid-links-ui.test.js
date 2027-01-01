@@ -74,6 +74,7 @@ function createPaidWorkflowMockPool() {
 
   const client = {
     async query(sql, params = []) {
+      if(sql.includes('payment_methods'))return pool.query(sql,params);
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
 
       if (sql.includes('INSERT INTO files')) {
@@ -568,6 +569,7 @@ test('Main Bot deletes normal share links, paid single links, and paid batch lin
 
   const client = {
     async query(sql, params = []) {
+      if(sql.includes('payment_methods'))return pool.query(sql,params);
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
       if (sql.includes('SELECT id, public_code, file_id FROM paid_file_links WHERE')) {
         const match = [...paidLinks.values()].find((r) => (sql.includes('id = $1') ? r.id === Number(params[0]) : r.public_code_hash === params[0]));
