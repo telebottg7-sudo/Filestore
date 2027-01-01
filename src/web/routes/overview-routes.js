@@ -1,4 +1,5 @@
 import { loadCreatorOverviewData, mergeCreatorActivity } from './creator-overview-data.js';
+import { countCatalogLinks } from './catalog-page.js';
 import { cached, cacheDeletePrefix } from '../../utils/cache.js';
 // Creator and owner dashboard overview API routes.
 export async function handleOverviewRoutes({ res, method, pathname, auth, ownerScope, pool, state, parsedUrl, sendJson, listShareLinks, listPaidFileLinks, listPaidBatchLinks, listShortenerProviders, listStorageChannels, listForceSubChannels, getCreatorWalletSummary, listPremiumPlans, getShareableBotUsername, getGlobalCheckpointEnabled, getCreatorSettings, getForceSubGlobal, listWithdrawalRequests, getAdminDashboardStats, normalizeOwnerStats, MIN_WITHDRAWAL_INR_MINOR }) {
@@ -12,7 +13,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
   
         const [
           shareLinksRes,
-          paidCount,
+          linkCounts,
           shorteners,
           storageChannels,
           forceSubChannels,
@@ -21,7 +22,6 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           deliveryBotUsername,
           filesCountRes,
           opensSeriesRes,
-          opensTotalRes,
           earningsSeriesRes,
           recentFilesRes,
           checkpointEnabled,
@@ -32,11 +32,11 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           ownerBotTotalRes,
           creatorData,
         ] = await Promise.all([
-          listShareLinks(pool, { limit: 6, offset: 0, ownerId: ownerScope }),
-          pool.query(ownerScope===null?
-            'SELECT (SELECT COUNT(*) FROM paid_file_links)+(SELECT COUNT(*) FROM paid_batch_links) AS total':
-            'SELECT (SELECT COUNT(*) FROM paid_file_links WHERE created_by=$1)+(SELECT COUNT(*) FROM paid_batch_links WHERE created_by=$1) AS total',
+          pool.query(
+            'SELECT id, link_code, link_type, title, created_at FROM share_links'+
+            (ownerScope===null?'':' WHERE created_by=$1')+' ORDER BY created_at DESC,id DESC LIMIT 6',
             ownerScope===null?[]:[ownerScope]),
+          countCatalogLinks(pool,ownerScope),
           listShortenerProviders(pool, ownerScope),
           listStorageChannels(pool, ownerScope),
           listForceSubChannels(pool, ownerScope),
@@ -46,52 +46,24 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           ownerScope === null
             ? pool.query("SELECT COUNT(*)::int AS total FROM files WHERE status = 'active'")
             : pool.query("SELECT COUNT(*)::int AS total FROM files WHERE status = 'active' AND uploaded_by = $1", [ownerScope]),
-          ownerScope === null
-            ? pool.query(
-                `SELECT TO_CHAR(DATE(opened_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-                        COUNT(*)::int AS opens
-                 FROM link_open_events
-                 WHERE opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($1::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')
-                 GROUP BY 1`,
-                [statsDays],
-              ).catch(() => ({ rows: [] }))
-            : pool.query(
-                `WITH my_links AS (
-                   SELECT 'share'::text AS kind, id FROM share_links WHERE created_by = $1
-                   UNION ALL
-                   SELECT 'paid_file'::text AS kind, id FROM paid_file_links WHERE created_by = $1
-                   UNION ALL
-                   SELECT 'paid_batch'::text AS kind, id FROM paid_batch_links WHERE created_by = $1
-                 )
-                 SELECT TO_CHAR(DATE(e.opened_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-                        COUNT(*)::int AS opens
-                 FROM link_open_events e
-                 JOIN my_links ml ON ml.kind = e.link_kind AND ml.id = e.link_id
-                 WHERE e.opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($2::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')
-                 GROUP BY 1`,
-                [ownerScope, statsDays],
-              ).catch(() => ({ rows: [] })),
-          ownerScope === null
-            ? pool.query(
-                `SELECT COUNT(*)::int AS total_opens, COUNT(DISTINCT viewer_telegram_id)::int AS unique_viewers
-                 FROM link_open_events
-                 WHERE opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($1::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')`,
-                [statsDays],
-              ).catch(() => ({ rows: [] }))
-            : pool.query(
-                `WITH my_links AS (
-                   SELECT 'share'::text AS kind, id FROM share_links WHERE created_by = $1
-                   UNION ALL
-                   SELECT 'paid_file'::text AS kind, id FROM paid_file_links WHERE created_by = $1
-                   UNION ALL
-                   SELECT 'paid_batch'::text AS kind, id FROM paid_batch_links WHERE created_by = $1
-                 )
-                 SELECT COUNT(*)::int AS total_opens, COUNT(DISTINCT e.viewer_telegram_id)::int AS unique_viewers
-                 FROM link_open_events e
-                 JOIN my_links ml ON ml.kind = e.link_kind AND ml.id = e.link_id
-                 WHERE e.opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC') - (($2::int - 1) * INTERVAL '1 day')) AT TIME ZONE 'UTC')`,
-                [ownerScope, statsDays],
-              ).catch(() => ({ rows: [] })),
+          // Grouped daily and overall statistics from one event scan.
+          (ownerScope === null
+            ? pool.query(`SELECT TO_CHAR(DATE(opened_at AT TIME ZONE 'UTC'),'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS opens, COUNT(DISTINCT viewer_telegram_id)::int AS unique_viewers
+              FROM link_open_events
+              WHERE opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC')-(($1::int-1)*INTERVAL '1 day')) AT TIME ZONE 'UTC')
+              GROUP BY GROUPING SETS ((DATE(opened_at AT TIME ZONE 'UTC')),())`,[statsDays])
+            : pool.query(`WITH my_links AS (
+                SELECT 'share'::text AS kind,id FROM share_links WHERE created_by=$1
+                UNION ALL SELECT 'paid_file'::text,id FROM paid_file_links WHERE created_by=$1
+                UNION ALL SELECT 'paid_batch'::text,id FROM paid_batch_links WHERE created_by=$1
+              )
+              SELECT TO_CHAR(DATE(e.opened_at AT TIME ZONE 'UTC'),'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS opens, COUNT(DISTINCT e.viewer_telegram_id)::int AS unique_viewers
+              FROM link_open_events e JOIN my_links ml ON ml.kind=e.link_kind AND ml.id=e.link_id
+              WHERE e.opened_at >= ((DATE_TRUNC('day',NOW() AT TIME ZONE 'UTC')-(($2::int-1)*INTERVAL '1 day')) AT TIME ZONE 'UTC')
+              GROUP BY GROUPING SETS ((DATE(e.opened_at AT TIME ZONE 'UTC')),())`,[ownerScope,statsDays])
+          ).catch(()=>({rows:[]})),
           pool.query(
             `SELECT TO_CHAR(DATE(created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
                     COALESCE(SUM(amount_minor), 0)::bigint AS earnings_minor
@@ -119,7 +91,8 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           auth.isOwner?Promise.resolve(null):loadCreatorOverviewData(pool,auth.userId),
         ]);
   
-        const opensByDay = new Map((opensSeriesRes.rows || []).map((r) => [r.day, Number(r.opens || 0)]));
+        const openTotals=(opensSeriesRes.rows||[]).find(r=>r.day==null);
+        const opensByDay = new Map((opensSeriesRes.rows || []).filter(r=>r.day!=null).map((r) => [r.day, Number(r.opens || 0)]));
         const earningsByDay = new Map((earningsSeriesRes.rows || []).map((r) => [r.day, Number(r.earnings_minor || 0)]));
         const series = [];
         const now = new Date();
@@ -144,7 +117,7 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           ...(shareLinksRes.rows || []).slice(0, 4).map((r) => ({
             kind: 'link',
             title: 'Link Created',
-            detail: `${r.title || r.primary_file_name || r.link_code} · ${r.link_type === 'batch' ? `${Number(r.item_count || 1)} files` : 'Single'}`,
+            detail: `${r.title || r.primary_file_name || r.link_code} · ${r.link_type === 'batch' ? 'Batch' : 'Single'}`,
             createdAt: r.created_at,
           })),
           ...(walletSummary.recentLedger || []).slice(0, 4).map((e) => ({
@@ -201,8 +174,8 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           },
           counts: {
             files: Number(filesCountRes.rows[0]?.total ?? 0),
-            shareLinks: Number(shareLinksRes.total ?? 0),
-            paidLinks: Number(paidCount.rows[0]?.total??0),
+            shareLinks: linkCounts.shareLinks,
+            paidLinks: linkCounts.paidLinks,
             activeShorteners: shorteners.filter((s) => s.is_enabled).length,
             totalShorteners: shorteners.length,
             storageChannels: storageChannels.length,
@@ -232,8 +205,8 @@ export async function handleOverviewRoutes({ res, method, pathname, auth, ownerS
           },
           overviewStats: {
             days: statsDays,
-            totalOpens: Number(opensTotalRes.rows?.[0]?.total_opens ?? 0),
-            uniqueViewers: Number(opensTotalRes.rows?.[0]?.unique_viewers ?? 0),
+            totalOpens: Number(openTotals?.opens ?? 0),
+            uniqueViewers: Number(openTotals?.unique_viewers ?? 0),
             totalEarningsMinor: series.reduce((sum, pt) => sum + Number(pt.earningsMinor || 0), 0),
             series,
           },

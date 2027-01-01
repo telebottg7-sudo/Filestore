@@ -1,3 +1,4 @@
+import { cacheDeletePrefix } from '../utils/cache.js';
 import { randomBytes } from 'node:crypto';
 import { normalizeUpperCode, hashUpperCode } from '../utils/validation.js';
 import { setTelegramStarsPrice } from '../payments/telegram-stars.js';
@@ -30,6 +31,7 @@ export async function createPaidFileLink(pool, fileCode, priceMinor, currency, e
       [publicCode, hash, file.rows[0].id, priceMinor, currency, expiresAt ?? null, adminId],
     );
     await client.query('COMMIT');
+    cacheDeletePrefix('panel:overview:');
     return { ...result.rows[0], file_code: file.rows[0].file_code, file_name: file.rows[0].file_name };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
@@ -179,6 +181,7 @@ export async function deletePaidFileLink(pool, idOrCode, ownerId = null) {
     client.release();
   }
   if (deleted) {
+    cacheDeletePrefix('panel:overview:');
     await setTelegramStarsPrice(pool, 'paid_file', deleted.id, 0).catch(() => {});
     if (deleted.file_id) {
       await cleanupUnreferencedFiles(pool, [deleted.file_id], ownerId).catch(() => {});

@@ -1,3 +1,4 @@
+import { cacheDeletePrefix } from '../utils/cache.js';
 import { randomBytes } from 'node:crypto';
 import { normalizeUpperCode, hashUpperCode } from '../utils/validation.js';
 import { setTelegramStarsPrice } from '../payments/telegram-stars.js';
@@ -40,6 +41,7 @@ export async function createPaidBatch(pool, fileCodes, title, priceMinor, curren
       await client.query('INSERT INTO paid_batch_items (batch_link_id, file_id, position) VALUES ($1, $2, $3)', [id, files.rows[i].id, i + 1]);
     }
     await client.query('COMMIT');
+    cacheDeletePrefix('panel:overview:');
     return { ...link.rows[0], itemCount: files.rowCount, files: files.rows };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
@@ -259,6 +261,7 @@ export async function deletePaidBatchLink(pool, idOrCode, ownerId = null) {
     client.release();
   }
   if (deleted) {
+    cacheDeletePrefix('panel:overview:');
     await setTelegramStarsPrice(pool, 'paid_batch', deleted.id, 0).catch(() => {});
     if (itemFileIds.length) {
       await cleanupUnreferencedFiles(pool, itemFileIds, ownerId).catch(() => {});

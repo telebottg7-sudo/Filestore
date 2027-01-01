@@ -18,7 +18,6 @@ export async function cleanupUnreferencedFiles(pool, fileIds, ownerId = null) {
      WHERE f.id = ANY($1::bigint[])
        AND f.status = 'active'
        ${ownerClause}
-       AND NOT EXISTS (SELECT 1 FROM share_links sl WHERE sl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM share_link_items sli WHERE sli.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_file_links pfl WHERE pfl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)`,
@@ -37,7 +36,6 @@ export async function disableUnusedFilesForOwner(pool, ownerId = null) {
      SET status = 'disabled', updated_at = NOW()
      WHERE f.status = 'active'
        ${ownerClause}
-       AND NOT EXISTS (SELECT 1 FROM share_links sl WHERE sl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM share_link_items sli WHERE sli.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_file_links pfl WHERE pfl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)`,
@@ -56,7 +54,6 @@ export async function countUnusedFilesForOwner(pool, ownerId = null) {
      FROM files f
      WHERE f.status = 'active'
        ${ownerClause}
-       AND NOT EXISTS (SELECT 1 FROM share_links sl WHERE sl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM share_link_items sli WHERE sli.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_file_links pfl WHERE pfl.file_id = f.id)
        AND NOT EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)`,
@@ -77,8 +74,7 @@ export async function disableFileByIdOrCode(pool, idOrCode, ownerId = null) {
 
   const lookup = await pool.query(
     `SELECT f.id, f.file_code, f.file_name, f.status,
-       (EXISTS (SELECT 1 FROM share_links sl WHERE sl.file_id = f.id)
-        OR EXISTS (SELECT 1 FROM share_link_items sli WHERE sli.file_id = f.id)
+       (EXISTS (SELECT 1 FROM share_link_items sli WHERE sli.file_id = f.id)
         OR EXISTS (SELECT 1 FROM paid_file_links pfl WHERE pfl.file_id = f.id)
         OR EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)) AS in_use
      FROM files f

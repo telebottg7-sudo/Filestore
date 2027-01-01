@@ -1,3 +1,4 @@
+import { cacheDeletePrefix } from '../utils/cache.js';
 import { randomBytes } from 'node:crypto';
 import { cleanupUnreferencedFiles } from './file-cleanup.js';
 
@@ -116,6 +117,7 @@ export async function createSingleShareLink(pool, fileCodeOrId, title = null, cr
       [link.id, file.id],
     );
     await client.query('COMMIT');
+    cacheDeletePrefix('panel:overview:');
     return { ...link, itemCount: 1, items: [file] };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
@@ -156,6 +158,7 @@ export async function createBatchShareLink(pool, fileCodesOrIds, title = null, c
     const link = linkRes.rows[0];
     await insertShareLinkItems(client, link.id, files.map((f) => f.id));
     await client.query('COMMIT');
+    cacheDeletePrefix('panel:overview:');
     return { ...link, itemCount: files.length, items: files };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
@@ -415,32 +418,30 @@ export async function setShareLinkEnabled(pool, idOrCode, enabled, ownerId = nul
 export async function deleteShareLink(pool, idOrCode, ownerId = null) {
   const { column, value } = parseLinkIdentifier(idOrCode);
   const hasOwner = ownerId !== null && ownerId !== undefined;
-  const itemFilesRes = await pool.query(
-    `SELECT sli.file_id
-     FROM share_link_items sli
-     JOIN share_links sl ON sl.id = sli.share_link_id
-     WHERE sl.${column} = $1${hasOwner ? ' AND sl.created_by = $2' : ''}`,
-    hasOwner ? [value, Number(ownerId)] : [value],
-  ).catch(() => ({ rows: [] }));
-
-  const deleted = hasOwner
-    ? (await pool.query(
-        `DELETE FROM share_links WHERE ${column} = $1 AND created_by = $2 RETURNING id, link_code, title, file_id`,
-        [value, Number(ownerId)],
-      )).rows[0] ?? null
-    : (await pool.query(
-        `DELETE FROM share_links WHERE ${column} = $1 RETURNING id, link_code, title, file_id`,
-        [value],
-      )).rows[0] ?? null;
-
-  if (deleted) {
-    const candidateIds = [
-      deleted.file_id,
-      ...(itemFilesRes?.rows || []).map((r) => r.file_id),
-    ].filter(Boolean);
-    if (candidateIds.length) {
-      await cleanupUnreferencedFiles(pool, candidateIds, ownerId).catch(() => {});
+  const client = await pool.connect();
+  let deleted = null;
+  let candidateIds = [];
+  try {
+    await client.query('BEGIN');
+    const target = await client.query(
+      `SELECT id FROM share_links WHERE ${column}=$1${hasOwner?' AND created_by=$2':''} FOR UPDATE`,
+      hasOwner?[value,Number(ownerId)]:[value],
+    );
+    if (target.rows[0]) {
+      const id=target.rows[0].id;
+      const items=await client.query('SELECT file_id FROM share_link_items WHERE link_id=$1',[id]);
+      candidateIds=items.rows.map(r=>r.file_id);
+      const result=await client.query('DELETE FROM share_links WHERE id=$1 RETURNING id,link_code,title',[id]);
+      deleted=result.rows[0]??null;
     }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally { client.release(); }
+  if (deleted) {
+    cacheDeletePrefix('panel:overview:');
+    if (candidateIds.length) await cleanupUnreferencedFiles(pool,candidateIds,ownerId).catch(()=>{});
   }
   return deleted;
 }

@@ -12,7 +12,7 @@ export async function handleLinkRoutes({ req, res, method, pathname, parsedUrl, 
             itemCount:Number(r.item_count||1),views:Number(r.view_count||0),priceMinor:Number(r.price_minor||0),
             currency:r.currency||'INR',isEnabled:Boolean(r.is_enabled),expiresAt:r.expires_at,createdAt:r.created_at,
             url:botUsername?(r.kind==='share'?buildShareableUrl(botUsername,r.code):'https://t.me/'+botUsername+'?start='+(r.kind==='paid_file'?'paid_':'pbatch_')+r.code):null}));
-          return respond(res,200,{links,pagination:result.pagination,deliveryBotUsername:botUsername??null,platformFees});
+          return respond(res,200,{links,pagination:result.pagination,counts:result.counts,deliveryBotUsername:botUsername??null,platformFees});
         }
         const [shareRes, paidFiles, paidBatches, botUsername, platformFees] = await Promise.all([
           listShareLinks(pool, { limit: 100, offset: 0, ownerId: ownerScope }),

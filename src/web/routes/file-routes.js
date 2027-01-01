@@ -13,7 +13,6 @@ export async function handleFileRoutes({ res, method, pathname, parsedUrl, owner
         const { rows } = await pool.query(
           `SELECT f.id, f.file_code, f.file_name, f.file_type, f.file_size, f.created_at,
                   (
-                    (SELECT COUNT(*)::int FROM share_links sl WHERE sl.file_id = f.id) +
                     (SELECT COUNT(*)::int FROM share_link_items sli WHERE sli.file_id = f.id) +
                     (SELECT COUNT(*)::int FROM paid_file_links pfl WHERE pfl.file_id = f.id) +
                     (SELECT COUNT(*)::int FROM paid_batch_items pbi WHERE pbi.file_id = f.id)

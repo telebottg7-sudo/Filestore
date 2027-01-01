@@ -203,6 +203,16 @@ function openModal({ title, bodyHtml, submitLabel = 'Save', onSubmit }) {
   });
 }
 
+const viewFreshness = new Map();
+let loadedCatalogKey = '';
+function catalogKey() {
+  return JSON.stringify([state.filters.linksTab,state.filters.catalogPage,state.filters.linksSearch.trim()]);
+}
+function navigationKey(view) {
+  if(view==='links')return 'links:'+catalogKey();
+  if(view==='overview')return 'overview:'+state.filters.overviewDays;
+  return ['setup','shorteners','channels','plans'].includes(view)?view:null;
+}
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (state.token) {
@@ -222,11 +232,14 @@ async function api(path, options = {}) {
     if (payload.code) err.code = payload.code;
     throw err;
   }
+  if((options.method||'GET').toUpperCase()!=='GET')viewFreshness.clear();
   return payload;
 }
 
 function lockPanel(notice = '') {
   ++activeLoadSeq;
+  viewFreshness.clear();
+  loadedCatalogKey='';
   clearTimeout(catalogSearchTimer);
   state.token = '';
   state.user = null;
@@ -289,10 +302,17 @@ function hasCachedViewData(view) {
   return false;
 }
 
-async function loadViewData(view = state.activeView, force = false) {
+async function loadViewData(view = state.activeView, force = false, navigation = false) {
   if (!state.token || !state.user) return;
   const seq = ++activeLoadSeq;
+  const navKey=navigationKey(view);
+  if(view==='links' && loadedCatalogKey!==catalogKey()) {
+    state.data.links=null;state.data.files=null;
+  }
   const alreadyHasData = hasCachedViewData(view);
+  if(navigation && !force && alreadyHasData && navKey && Date.now()-(viewFreshness.get(navKey)||0)<15_000) {
+    state.loading=false;state.error='';render();return;
+  }
   state.loading = !alreadyHasData;
   state.error = '';
   const focusedSearch=view==='links' && document.activeElement?.id==='links-search';
@@ -300,7 +320,7 @@ async function loadViewData(view = state.activeView, force = false) {
   try {
     if (view === 'overview') {
       const overview = await api(`/api/panel/overview?days=${state.filters.overviewDays}${force?'&refresh=1':''}`);
-      if(seq!==activeLoadSeq)return;state.data.overview=overview;
+      if(seq!==activeLoadSeq)return;state.data.overview=overview;if(state.data.links?.counts)state.data.links.counts=null;
     } else if (view === 'setup') {
       { const result=await api('/api/panel/bots');if(seq!==activeLoadSeq)return;state.data.bots=result; }
     } else if (view === 'links') {
@@ -308,7 +328,14 @@ async function loadViewData(view = state.activeView, force = false) {
       const files=state.filters.linksTab==='files';
       const result=await api('/api/panel/'+(files?'files':'links')+'?'+query);
       if(seq!==activeLoadSeq)return;
-      if(files)state.data.files=result;else state.data.links=result;
+      loadedCatalogKey=catalogKey();
+      if(files)state.data.files=result;
+      else {
+        state.data.links=result;
+        if(result.counts && state.data.overview?.counts) {
+          Object.assign(state.data.overview.counts,result.counts);
+        }
+      }
     } else if(view==='owner_database'){
       const result=await api('/api/panel/owner/database');
       if(seq!==activeLoadSeq)return;state.data.databaseCenter=result;
@@ -365,6 +392,10 @@ async function loadViewData(view = state.activeView, force = false) {
       state.data.ownerPayments = payments;
       state.data.ownerFees = fees;
     }
+    if(navKey) {
+      if(view==='links'||view==='overview')for(const key of viewFreshness.keys())if(key.startsWith(view+':'))viewFreshness.delete(key);
+      viewFreshness.set(navKey,Date.now());
+    }
   } catch (err) {
     if (seq !== activeLoadSeq) return;
     state.error = err.message || 'Failed to load data.';
@@ -393,7 +424,7 @@ function switchView(view, fromHistory=false) {
   state.mobileNavOpen = false;
   if (view === 'token') { ++activeLoadSeq;state.loading=false; }
   if (view !== 'token') {
-    loadViewData(view);
+    loadViewData(view,false,true);
   } else {
     render();
   }
@@ -469,7 +500,8 @@ const HEADER_ICONS = {
 
 function getNavSections() {
   const ov = state.data.overview;
-  const totalLinks = ov ? (ov.counts?.shareLinks || 0) + (ov.counts?.paidLinks || 0) : null;
+  const counts=state.data.links?.counts||ov?.counts;
+  const totalLinks = counts ? Number(counts.shareLinks||0)+Number(counts.paidLinks||0) : null;
   const totalChannels = ov ? (ov.counts?.storageChannels || 0) + (ov.counts?.forceSubChannels || 0) : null;
 
   const creatorItems = [
@@ -1163,9 +1195,7 @@ function renderLinks() {
   const filesView=state.filters.linksTab==='files';
   const d = state.data.links;
   const pageData=filesView?state.data.files:d;
-  if (state.loading && !pageData) {
-    return `<div class="surface">${renderSkeletonRows(6)}</div>`;
-  }
+
   const currentLinks=Array.isArray(d?.links)?d.links:[];
   const share = currentLinks.filter(x=>x.kind==='share');
   const paidF = currentLinks.filter(x=>x.kind==='paid_file');
@@ -1209,7 +1239,7 @@ function renderLinks() {
         <input id="links-search" class="input search-input" type="search" aria-label="Search entire catalog" placeholder="${tab === 'files' ? 'Search all files…' : 'Search all links…'}" value="${esc(state.filters.linksSearch)}" />
       </div>
 
-      ${tab === 'files' ? (
+      ${!pageData ? (state.loading ? renderSkeletonRows(6) : `<div class="empty-state"><h3>Could not load catalog</h3><button class="btn btn-sm" data-refresh>Retry</button></div>`) : tab === 'files' ? (
         filteredFiles.length === 0 ? `
           <div class="empty-state">
             <h3>${state.filters.linksSearch?'No matching files':'No indexed files'}</h3>
@@ -1262,7 +1292,7 @@ function renderLinks() {
       ) : (
         filtered.length === 0 ? `
           <div class="empty-state">
-            <h3>${state.filters.linksSearch?'No matching links':'No links yet'}</h3>
+            <h3>${state.filters.linksSearch?'No matching links':tab!=='all'?'No links in this category':pagination.page>1?'No links on this page':'No links yet'}</h3>
 
           </div>
         ` : `

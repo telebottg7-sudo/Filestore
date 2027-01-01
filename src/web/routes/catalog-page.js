@@ -17,12 +17,21 @@ export async function pageFiles(pool,ownerId,{page,limit,q}) {
     ORDER BY f.created_at DESC,f.id DESC LIMIT $2 OFFSET $3
   )
   SELECT p.*,
-    ((SELECT COUNT(*)::int FROM share_links sl WHERE sl.file_id=p.id)+
-     (SELECT COUNT(*)::int FROM share_link_items sli WHERE sli.file_id=p.id)+
+    ((SELECT COUNT(*)::int FROM share_link_items sli WHERE sli.file_id=p.id)+
      (SELECT COUNT(*)::int FROM paid_file_links pfl WHERE pfl.file_id=p.id)+
      (SELECT COUNT(*)::int FROM paid_batch_items pbi WHERE pbi.file_id=p.id)) AS link_count
   FROM page p ORDER BY p.created_at DESC,p.id DESC`,params);
   return {rows:rows.slice(0,limit),pagination:{page,limit,hasMore:rows.length>limit}};
+}
+// The same tenant scope and link population as the unfiltered catalog.
+export async function countCatalogLinks(pool,ownerId) {
+  const scope=ownerId==null?'':' WHERE created_by=$1';
+  const params=ownerId==null?[]:[Number(ownerId)];
+  const {rows}=await pool.query(`SELECT
+    (SELECT COUNT(*)::int FROM share_links${scope}) AS share_links,
+    ((SELECT COUNT(*) FROM paid_file_links p JOIN files f ON f.id=p.file_id${ownerId==null?'':' WHERE p.created_by=$1'})+
+     (SELECT COUNT(*) FROM paid_batch_links${scope}))::int AS paid_links`,params);
+  return {shareLinks:Number(rows[0]?.share_links??0),paidLinks:Number(rows[0]?.paid_links??0)};
 }
 export async function pageLinks(pool,ownerId,{page,limit,q,tab}) {
   const params=[q,limit+1,(page-1)*limit];
@@ -42,5 +51,11 @@ export async function pageLinks(pool,ownerId,{page,limit,q,tab}) {
     CASE p.kind WHEN 'share' THEN (SELECT COUNT(*)::int FROM share_link_items i WHERE i.link_id=p.id)
       WHEN 'paid_batch' THEN (SELECT COUNT(DISTINCT i.file_id)::int FROM paid_batch_items i WHERE i.batch_link_id=p.id) ELSE 1 END AS item_count
   FROM page p ORDER BY p.created_at DESC,p.kind,p.id DESC`,params);
-  return {rows:rows.slice(0,limit),pagination:{page,limit,hasMore:rows.length>limit}};
+  let counts=null;
+  if(page===1&&!q&&tab==='all') {
+    counts=rows.length<=limit
+      ? {shareLinks:rows.filter(r=>r.kind==='share').length,paidLinks:rows.filter(r=>r.kind!=='share').length}
+      : await countCatalogLinks(pool,ownerId);
+  }
+  return {rows:rows.slice(0,limit),pagination:{page,limit,hasMore:rows.length>limit},counts};
 }
