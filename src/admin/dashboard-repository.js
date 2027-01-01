@@ -1,13 +1,18 @@
 import { formatMoney, formatRevenueSummary, parsePositiveInt } from '../utils/validation.js';
-import { cached } from '../utils/cache.js';
+import { cached, cacheDeletePrefix } from '../utils/cache.js';
 
-export async function getAdminDashboardStats(pool) {
+export async function getAdminDashboardStats(pool, { refresh = false } = {}) {
+  if (refresh) cacheDeletePrefix('dashboard:admin-stats');
   return cached('dashboard:admin-stats', 10_000, async () => {
   const result = await pool.query(`SELECT
     (SELECT COUNT(*)::int FROM users) AS users_total,
     (SELECT COUNT(*)::int FROM users WHERE last_seen_at >= NOW() - INTERVAL '7 days') AS users_active_7d,
     (SELECT COUNT(*)::int FROM files WHERE status = 'active') AS files_active,
     (SELECT COUNT(*)::int FROM files WHERE status = 'disabled') AS files_disabled,
+    (SELECT COUNT(*)::int FROM files f WHERE f.status = 'active'
+       AND NOT EXISTS (SELECT 1 FROM share_link_items i WHERE i.file_id = f.id)
+       AND NOT EXISTS (SELECT 1 FROM paid_file_links p WHERE p.file_id = f.id)
+       AND NOT EXISTS (SELECT 1 FROM paid_batch_items b WHERE b.file_id = f.id)) AS files_unlinked,
     (SELECT COUNT(*)::int FROM storage_channels WHERE is_enabled = TRUE) AS storage_channels_active,
     (SELECT COUNT(*)::int FROM delivery_bots WHERE is_enabled = TRUE) AS delivery_bots_active,
     (SELECT COUNT(*)::int FROM delivery_jobs WHERE status = 'pending') AS jobs_pending,
@@ -34,7 +39,7 @@ export function formatAdminDashboard(stats) {
     '━━━━━━━━━━━━━━━━━━',
     '',
     '👥 Users: ' + stats.users_total + ' (active 7d: ' + stats.users_active_7d + ')',
-    '📁 Files: ' + stats.files_active + ' active · ' + stats.files_disabled + ' disabled',
+    '📁 Files: ' + stats.files_active + ' indexed · ' + (stats.files_unlinked ?? 'unknown') + ' unlinked · ' + stats.files_disabled + ' disabled',
     '🗄 Storage channels: ' + stats.storage_channels_active,
     '🤖 Delivery bots: ' + stats.delivery_bots_active,
     '',

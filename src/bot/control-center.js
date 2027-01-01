@@ -586,6 +586,7 @@ export function buildMainMenuKeyboard() {
         { text: '🌐 All Delivery Bots', callback_data: 'cc:all_bots:0' },
       ],
       [
+        { text: '📁 Indexed Files', callback_data: 'cc:files:0' },
         { text: '↻ Refresh Overview', callback_data: 'cc:home' },
       ],
     ],
@@ -608,6 +609,7 @@ export function buildPublicMenuKeyboard() {
         { text: '🎁 Refer & Earn', callback_data: 'cc:referral' },
       ],
       [
+        { text: '📁 My Files', callback_data: 'cc:files:0' },
         { text: '🌐 Web Control Panel', callback_data: 'cc:webtok' },
       ],
       [
@@ -841,7 +843,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     let summaryLines = [];
     try {
       const [stats, health, autoDeleteMin] = await Promise.all([
-        getAdminDashboardStats(pool),
+        getAdminDashboardStats(pool, { refresh: true }),
         getOperationalHealth(pool),
         getAutoDeleteMinutes(pool),
       ]);
@@ -853,7 +855,8 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
         '🎛 <b>FileStore Control Center</b>',
         '━━━━━━━━━━━━━━━━━━',
         '',
-        `<blockquote>📁 <b>Files: ${stats.files_active} active</b> · 🗄 <b>Storage:</b> ${stats.storage_channels_active} · 🤖 <b>Bots:</b> ${stats.delivery_bots_active}\n` +
+        `<blockquote>📁 <b>Files:</b> ${stats.files_active} indexed · ${stats.files_unlinked ?? 'unknown'} unlinked\n` +
+          `🗄 <b>Storage:</b> ${stats.storage_channels_active} · 🤖 <b>Bots:</b> ${stats.delivery_bots_active}\n` +
           `📬 <b>Queue:</b> ${stats.jobs_pending} pending · ${stats.jobs_processing} active · ${stats.jobs_failed} failed\n` +
           `👥 <b>Users:</b> ${stats.users_total} · 💎 <b>Premium:</b> ${stats.premium_active}\n` +
           `💰 <b>Revenue:</b> <code>${escapeHtml(revenue)}</code>\n` +
@@ -874,7 +877,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
   }
 
   async function showDashboard(ctx, edit = false) {
-    const stats = await getAdminDashboardStats(pool);
+    const stats = await getAdminDashboardStats(pool, { refresh: true });
     const keyboard = {
       inline_keyboard: [
         [
@@ -1014,14 +1017,19 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
            ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
           [FILES_PAGE_SIZE, activePage * FILES_PAGE_SIZE, ownerId],
         );
-    const unusedFilesCount = await countUnusedFilesForOwner(pool, ownerId).catch(() => 0);
+    const unusedFilesCount = await countUnusedFilesForOwner(pool, ownerId).catch(error => {
+      logger.warn({ error: error.message }, 'Could not count unused indexed files');
+      return null;
+    });
     const text = [
       `📁 Indexed Files · Page ${activePage + 1} / ${pages} (${total} total)`,
       '━━━━━━━━━━━━━━━━━━',
-      ...(unusedFilesCount > 0 ? [`<i>🧹 ${unusedFilesCount} file(s) are not attached to any active link.</i>`] : []),
+      ownerId === null ? '<i>Platform-wide index · all creators</i>' : '<i>Your workspace index</i>',
+      ...(unusedFilesCount === null ? ['⚠️ Unlinked count unavailable. Refresh to retry.'] : [`🧹 <b>Unlinked:</b> ${unusedFilesCount} · <b>Linked:</b> ${Math.max(0,total-unusedFilesCount)}`]),
+      '<i>Indexed records may remain if a Telegram storage message was manually deleted.</i>',
       '',
       rows.length
-        ? rows.map((f, i) => `${activePage * FILES_PAGE_SIZE + i + 1}. 📄 ${String(f.file_name).slice(0, 120)}\n🏷 Code: ${f.file_code} · 📦 ${f.file_type} · ${formatFileSize(f.file_size)}`).join('\n\n')
+        ? rows.map((f, i) => `${activePage * FILES_PAGE_SIZE + i + 1}. 📄 ${escapeHtml(String(f.file_name).slice(0, 120))}\n🏷 Code: ${escapeHtml(f.file_code)} · 📦 ${escapeHtml(f.file_type)} · ${formatFileSize(f.file_size)}`).join('\n\n')
         : '📭 No files indexed yet. Send any supported media file to this bot to index it!',
     ].join('\n');
     const keyboard = rows.map((f) => [

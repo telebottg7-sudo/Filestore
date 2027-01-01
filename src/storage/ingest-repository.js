@@ -1,3 +1,5 @@
+import { cacheDeletePrefix } from '../utils/cache.js';
+
 export async function claimIngestRequest(pool, sourceChatId, sourceMessageId) {
   const result = await pool.query(
     `INSERT INTO file_ingest_requests (source_chat_id, source_message_id, status, processing_until)
@@ -88,6 +90,8 @@ export async function persistIndexedFile(pool, requestId, storageChannel, copied
       [requestId, file.id, storageChannel.id, copiedMessageId],
     );
     await client.query('COMMIT');
+    cacheDeletePrefix('dashboard:admin-stats');
+    cacheDeletePrefix('panel:overview:');
     return file;
   } catch (error) {
     await client.query('ROLLBACK');

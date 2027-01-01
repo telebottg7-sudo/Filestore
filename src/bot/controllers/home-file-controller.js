@@ -18,12 +18,14 @@ export function registerHomeFileActions(bot, context) {
   bot.action(/^cc:files:(\d+)$/, async (ctx) => { await safeAnswer(ctx); await showFiles(ctx, Number(ctx.match[1]), true); });
   bot.action('cc:files_clean', async (ctx) => {
     const ownerId = getOwnerScope(ctx);
-    const count = await countUnusedFilesForOwner(pool, ownerId).catch(() => 0);
+    let count;
+    try { count = await countUnusedFilesForOwner(pool, ownerId); }
+    catch { return safeAnswer(ctx, 'Could not check unused files. Please retry.', true); }
     await safeAnswer(ctx);
     if (!count) return showFiles(ctx, 0, true);
     return renderView(
       ctx,
-      `🧹 <b>Clean Unused Files</b>\n━━━━━━━━━━━━━━━━━━\n\nFound <b>${count}</b> file(s) not attached to any active free or paid link.\n\nConfirm cleanup to remove them from your workspace count?`,
+      `🧹 <b>Clean Unused Files</b>\n━━━━━━━━━━━━━━━━━━\n\nFound <b>${count}</b> file(s) not attached to any free or paid link (including paused links).\n\nThis disables their index records without deleting Telegram messages. Continue?`,
       {
         inline_keyboard: [
           [
@@ -38,7 +40,9 @@ export function registerHomeFileActions(bot, context) {
     );
   });
   bot.action('cc:files_clean_ok', async (ctx) => {
-    const removed = await disableUnusedFilesForOwner(pool, getOwnerScope(ctx)).catch(() => 0);
+    let removed;
+    try { removed = await disableUnusedFilesForOwner(pool, getOwnerScope(ctx)); }
+    catch { return safeAnswer(ctx, 'Cleanup failed. No success was confirmed; please retry.', true); }
     await safeAnswer(ctx, removed ? `Cleaned ${removed} unused file(s).` : 'No unused files found.');
     await showFiles(ctx, 0, true);
   });

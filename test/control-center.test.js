@@ -39,6 +39,7 @@ function createMockPool() {
             users_active_7d: 5,
             files_active: 34,
             files_disabled: 1,
+            files_unlinked: 6,
             storage_channels_active: 1,
             delivery_bots_active: 2,
             jobs_pending: 0,
@@ -100,7 +101,7 @@ test('main menu inline keyboard has organized sections within 64-byte callback_d
   assert.ok(keyboard.inline_keyboard.length >= 7);
   const allButtons = keyboard.inline_keyboard.flat();
   assert.ok(allButtons.length >= 14);
-  const removed = new Set(['cc:files:0', 'cc:links:0', 'cc:paid', 'cc:batch']);
+  const removed = new Set(['cc:links:0', 'cc:paid', 'cc:batch']);
   for (const btn of allButtons) {
     assert.ok(!removed.has(btn.callback_data), `Button should have been removed: ${btn.callback_data}`);
     assert.ok(Buffer.byteLength(btn.callback_data, 'utf8') <= 64, `callback_data too long: ${btn.callback_data}`);
@@ -118,7 +119,8 @@ test('start and menu commands render FileStore Control Center with inline button
     reply: async (text, options) => { reply = { text, options }; },
   });
   assert.match(reply.text, /FileStore Control Center/);
-  assert.match(reply.text, /Files: 34 active/);
+  assert.match(reply.text, /Files:<\/b> 34 indexed · 6 unlinked/);
+  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:files:0'));
   assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:storage'));
   assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:bots'));
 });

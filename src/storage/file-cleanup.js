@@ -1,3 +1,10 @@
+import { cacheDeletePrefix } from '../utils/cache.js';
+
+function invalidateFileCounts() {
+  cacheDeletePrefix('dashboard:admin-stats');
+  cacheDeletePrefix('panel:overview:');
+}
+
 export async function cleanupUnreferencedFiles(pool, fileIds, ownerId = null) {
   const uniqueIds = [
     ...new Set(
@@ -23,7 +30,9 @@ export async function cleanupUnreferencedFiles(pool, fileIds, ownerId = null) {
        AND NOT EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)`,
     params,
   );
-  return Number(res?.rowCount ?? 0);
+  const removed = Number(res?.rowCount ?? 0);
+  if (removed) invalidateFileCounts();
+  return removed;
 }
 
 export async function disableUnusedFilesForOwner(pool, ownerId = null) {
@@ -41,7 +50,9 @@ export async function disableUnusedFilesForOwner(pool, ownerId = null) {
        AND NOT EXISTS (SELECT 1 FROM paid_batch_items pbi WHERE pbi.file_id = f.id)`,
     params,
   );
-  return Number(res?.rowCount ?? 0);
+  const removed = Number(res?.rowCount ?? 0);
+  if (removed) invalidateFileCounts();
+  return removed;
 }
 
 export async function countUnusedFilesForOwner(pool, ownerId = null) {
@@ -87,5 +98,6 @@ export async function disableFileByIdOrCode(pool, idOrCode, ownerId = null) {
     throw new Error('This file is still attached to an active link. Delete the link first.');
   }
   await pool.query("UPDATE files SET status = 'disabled', updated_at = NOW() WHERE id = $1", [lookup.rows[0].id]);
+  invalidateFileCounts();
   return { deleted: true, file: lookup.rows[0] };
 }
