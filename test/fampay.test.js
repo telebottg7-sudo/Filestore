@@ -127,7 +127,7 @@ test('FamPay config save/load encrypts Gmail App Password and enables once compl
 
   await assert.rejects(() => enableFamPay(pool, config, 1001), /Set FamPay UPI ID first/);
 
-  const full = await saveFamPayConfig(pool, config, { upiId: 'owner@fam', merchantName: 'MyStore' }, 1001);
+  const full = await saveFamPayConfig(pool, config, { upiId: 'owner@fam', merchantName: 'MyStore', receiptSender:'no-reply@fampay.in' }, 1001);
   assert.equal(full.isConfigured, true);
   assert.equal(full.upiId, 'owner@fam');
   assert.equal(full.gmailAppPassword, 'abcdefghijklmnop');
@@ -175,7 +175,7 @@ test('FamPay checkout allocates unused dynamic paise offset and prevents collisi
           rowCount: 1,
           rows: [{
             is_enabled: true,
-            public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop' },
+            public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop', receiptSender:'no-reply@fampay.in' },
             secret_ciphertext: encryptedSecret,
             setup_status: 'configured',
           }],
@@ -284,7 +284,7 @@ test('FamPay verification + fulfillment matches IMAP email, enforces UTR check, 
           rowCount: 1,
           rows: [{
             is_enabled: true,
-            public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop' },
+            public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop', receiptSender:'no-reply@fampay.in' },
             secret_ciphertext: encryptedSecret,
             setup_status: 'configured',
           }],
@@ -311,7 +311,7 @@ test('FamPay verification + fulfillment matches IMAP email, enforces UTR check, 
           subject: 'You received ₹99.04',
           messageId: '<fp-101@fampay.in>',
         },
-        source: Buffer.from('Content-Type: text/plain\r\n\r\nYou received ₹99.04 via UPI. UTR: 556677889900 Ref FS70'),
+        source: Buffer.from('Authentication-Results: mx.google.com; dmarc=pass header.from=fampay.in\r\nContent-Type: text/plain\r\n\r\nYou received ₹99.04 via UPI. UTR: 556677889900 Ref FS70'),
       };
     },
     async logout() {},
@@ -457,7 +457,7 @@ test('Main Bot FamPay setup UI and Delivery Bot /premium dual checkout (UPI QR +
   let savedReply = null;
   await onHandlers.get('text')({
     from: { id: 111 },
-    message: { text: 'boss@gmail.com|abcd efgh ijkl mnop|boss@fam|BossStore' },
+    message: { text: 'boss@gmail.com|abcd efgh ijkl mnop|boss@fam|BossStore|no-reply@fampay.in' },
     deleteMessage: async () => { deletedSecretMsg = true; },
     reply: async (text, opts) => { savedReply = { text, opts }; },
   }, async () => {});
@@ -602,7 +602,7 @@ test('Delivery Bot /paid and /batch support both FamPay UPI QR and Telegram Star
             rowCount: 1,
             rows: [{
               is_enabled: true,
-              public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop' },
+              public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop', receiptSender:'no-reply@fampay.in' },
               secret_ciphertext: encryptedSecret,
               setup_status: 'configured',
             }],

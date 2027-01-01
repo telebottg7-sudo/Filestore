@@ -86,7 +86,10 @@ export async function setTelegramStarsPrice(pool, purpose, targetId, starsAmount
     throw new Error('Stars price must be an integer between 0 and 100000000 (0 removes the Stars price).');
   }
 
-  const currentRes = await pool.query('SELECT is_enabled, public_config FROM payment_methods WHERE method = $1 LIMIT 1', [METHOD]);
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+  const currentRes = await client.query('SELECT is_enabled, public_config FROM payment_methods WHERE method = $1 LIMIT 1 FOR UPDATE', [METHOD]);
   const existingConfig = currentRes.rows[0]?.public_config && typeof currentRes.rows[0].public_config === 'object'
     ? currentRes.rows[0].public_config
     : {};
@@ -114,7 +117,7 @@ export async function setTelegramStarsPrice(pool, purpose, targetId, starsAmount
   const setupStatus = configured ? 'configured' : 'not_configured';
   const nextEnabled = configured ? Boolean(currentRes.rows[0]?.is_enabled) : false;
 
-  await pool.query(
+  await client.query(
     `UPDATE payment_methods
      SET public_config = $2::jsonb,
          setup_status = $3,
@@ -126,6 +129,8 @@ export async function setTelegramStarsPrice(pool, purpose, targetId, starsAmount
      WHERE method = $1`,
     [METHOD, JSON.stringify(nextPublicConfig), setupStatus, nextEnabled, adminId],
   );
+    await client.query('COMMIT');
+  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
   return loadStarsConfig(pool);
 }
 export async function enableTelegramStars(pool, adminId = null) {

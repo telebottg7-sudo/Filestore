@@ -14,7 +14,7 @@ test('payment list query returns count and rows for selected page', async () => 
   assert.deepEqual(calls[0].params, ['verified']);
   assert.deepEqual(calls[1].params, ['verified', 5, 5]);
   assert.match(calls[1].sql, /WHERE status = \$1/);
-  assert.match(calls[1].sql, /ORDER BY created_at DESC LIMIT \$2 OFFSET \$3/);
+  assert.match(calls[1].sql, /ORDER BY created_at DESC, id DESC LIMIT \$2 OFFSET \$3/);
 });
 
 test('payment list safely clamps pagination and normalizes unknown filter', async () => {
@@ -42,7 +42,7 @@ test('payment search supports IDs and reference text with a bounded result set',
   const result = await searchPaymentTransactions(pool, 'UTR_45%', 50);
   assert.deepEqual(result, { rows: [{ id: 3 }], total: 14, term: 'UTR_45%', limit: 10 });
   assert.deepEqual(calls[0].params, ['UTR_45%', '%UTR_45%%']);
-  assert.deepEqual(calls[1].params, ['UTR_45%', '%UTR_45%%', 10]);
+  assert.deepEqual(calls[1].params, ['UTR_45%', '%UTR_45%%', 10, 0]);
   assert.ok(calls[0].sql.includes('id::text = $1'));
   assert.ok(calls[0].sql.includes('user_telegram_id::text = $1'));
   assert.ok(calls[0].sql.includes('external_transaction_id ILIKE $2'));

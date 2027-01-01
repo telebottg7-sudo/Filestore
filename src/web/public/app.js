@@ -41,6 +41,7 @@ const state = {
     withdrawalsStatus: 'pending',
     paymentsStatus: 'all',
     paymentsSearch: '',
+    paymentsPage: 1,
     usersSearch: '',
     usersBotId: '',
     usersBotName: '',
@@ -355,6 +356,7 @@ async function loadViewData(view = state.activeView, force = false) {
       } else {
         params.set('status', state.filters.paymentsStatus);
       }
+      params.set('page',String(state.filters.paymentsPage));
       const [payments, fees] = await Promise.all([
         api(`/api/panel/owner/payments?${params.toString()}`),
         api('/api/panel/owner/fees'),
@@ -1924,6 +1926,8 @@ function renderOwnerPayments() {
   if (state.loading && !pay) return `<div class="surface">${renderSkeletonRows(5)}</div>`;
   const rows = pay?.rows || [];
   const methods = pay?.paymentMethods || dash?.paymentMethods || [];
+  const fp=pay?.fampay||{},stars=pay?.stars||{},totals=pay?.analytics?.totals||[],expired=pay?.expiredSessions||[],recovery=pay?.recoveryFailures||[];
+  const revenue=currency=>totals.find(t=>t.currency===currency)?.successful_minor??0;
   const feeSettings = fees?.settings || { enabled: true, paidLinkFeePercent: 0, premiumFeePercent: 0 };
   const feeSummary = fees?.summary || { totalCount: 0, totalInrFeeMinor: 0, totalXtrFeeMinor: 0 };
   const recentFees = fees?.recent || [];
@@ -1936,10 +1940,26 @@ function renderOwnerPayments() {
   return `
     <div class="page-header">
       <div>
-        <h1>Payments &amp; Gateways</h1>
+        <div class="v2-eyebrow">Finance</div><h1>Payment Center V2</h1><p class="page-sub">Manage gateway readiness, revenue and payment recovery.</p>
       </div>
     </div>
 
+    <div class="v2-metrics">
+      ${panelMetric('Applied INR · 30 days',formatMoney(revenue('INR'),'INR'),'wallet','Gross payment volume')}
+      ${panelMetric('Applied Stars · 30 days',formatMoney(revenue('XTR'),'XTR'),'plans','Gross payment volume')}
+      ${panelMetric('Paying users',Number(pay?.analytics?.payingUsers||0).toLocaleString(),'users','Last 30 days')}
+      ${panelMetric('Recovery failures',String(recovery.length),'owner_payments','Recent verified payments requiring retry')}
+    </div>
+    <div class="v2-dashboard-grid">
+      <section class="surface"><div class="surface-header"><div><h2 class="surface-title">FamPay UPI</h2><div class="surface-meta">Authenticated receipt verification</div></div><span class="v2-status ${fp.isEnabled&&fp.isConfigured?'ok':'warn'}"><span></span>${fp.isEnabled&&fp.isConfigured?'Ready':fp.isConfigured?'Disabled':'Setup required'}</span></div><div class="surface-body">
+        <div class="v2-health-row"><span>UPI ID</span><strong>${esc(fp.upiId||'Not configured')}</strong></div><div class="v2-health-row"><span>Receipt sender</span><strong>${esc(fp.receiptSender||'Required')}</strong></div><div class="v2-health-row"><span>Gmail credentials</span><strong>${fp.hasAppPassword?'Saved securely':'Not configured'}</strong></div><div class="v2-health-row"><span>IMAP test</span><strong>${esc(fp.lastTestStatus||'Unknown')}</strong></div>
+        <div class="v2-db-actions"><button class="btn btn-primary" id="btn-fampay-config">Configure</button><button class="btn" data-gw-test="fampay">Test connection</button><button class="btn" data-gw-toggle="fampay:${fp.isEnabled?'0':'1'}" ${!fp.isEnabled&&!fp.isConfigured?'disabled':''}>${fp.isEnabled?'Disable':'Enable'}</button></div>
+      </div></section>
+      <section class="surface"><div class="surface-header"><div><h2 class="surface-title">Telegram Stars</h2><div class="surface-meta">Native checkout · XTR</div></div><span class="v2-status ${stars.isEnabled&&stars.isConfigured?'ok':'warn'}"><span></span>${stars.isEnabled&&stars.isConfigured?'Enabled':'Not ready'}</span></div><div class="surface-body">
+        <div class="v2-health-row"><span>Premium prices</span><strong>${Number(stars.counts?.premium||0)}</strong></div><div class="v2-health-row"><span>Paid file prices</span><strong>${Number(stars.counts?.paid_file||0)}</strong></div><div class="v2-health-row"><span>Batch prices</span><strong>${Number(stars.counts?.paid_batch||0)}</strong></div><div class="v2-health-row"><span>Last connectivity check</span><strong>${esc(stars.lastTestStatus||'Unknown')}</strong></div>
+        <div class="v2-db-actions"><button class="btn btn-primary" data-nav="plans">Manage plan prices</button><button class="btn" data-gw-test="telegram_stars">Test connection</button><button class="btn" data-gw-toggle="telegram_stars:${stars.isEnabled?'0':'1'}" ${!stars.isConfigured&&!stars.isEnabled?'disabled':''}>${stars.isEnabled?'Disable':'Enable'}</button></div>
+      </div></section>
+    </div>
     <div class="kpi-grid">
       <div class="kpi-cell">
         <div class="kpi-label">Paid Links Fee</div>
@@ -2036,37 +2056,11 @@ function renderOwnerPayments() {
       </div>
     ` : ''}
 
-    <div class="surface">
-      <div class="surface-header">
-        <div class="surface-title">Gateways</div>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Gateway</th>
-              <th>Status</th>
-              <th>Last Test</th>
-              <th class="col-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${methods.map((m) => `
-              <tr>
-                <td data-label="Gateway" class="cell-primary">${esc(m.method)}</td>
-                <td data-label="Status"><span class="${m.isEnabled ? 'status-ok' : 'status-muted'}">${m.isEnabled ? 'Enabled' : 'Disabled'}</span></td>
-                <td data-label="Last Test" class="cell-sub">${esc(m.lastTestStatus || 'Untested')}${m.lastTestError ? ' · ' + esc(m.lastTestError) : ''}</td>
-                <td data-label="Actions" class="col-right">
-                  ${(m.method === 'fampay' || m.method === 'telegram_stars') ? `
-                    <button class="btn btn-sm" data-gw-toggle="${esc(m.method)}:${m.isEnabled ? '0' : '1'}">${m.isEnabled ? 'Disable' : 'Enable'}</button>
-                  ` : `<span class="status-muted">—</span>`}
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <section class="surface"><div class="surface-header"><div><h2 class="surface-title">Recovery queue</h2><div class="surface-meta">Recent expired checkouts and verified transactions awaiting recovery.</div></div></div><div class="surface-body">
+      ${recovery.map(t=>`<div class="v2-health-row"><span><strong>Transaction #${esc(t.id)}</strong> · ${esc(formatMoney(t.amount_minor,t.currency))}<small class="surface-meta"> · ${Number(t.recovery_attempts||0)} attempts</small></span><button class="btn btn-sm" data-pay-reconcile="${esc(t.id)}">Retry fulfillment</button></div>`).join('')}
+      ${expired.map(t=>`<div class="v2-health-row"><span><strong>Checkout #${esc(t.id)}</strong> · ${esc(t.method)} · ${esc(formatMoney(t.expected_amount_minor,t.currency))}<small class="surface-meta"> · ${esc(formatDateTime(t.expires_at))}</small></span>${t.method==='fampay'&&Date.now()-Date.parse(t.expires_at)<86400000?`<button class="btn btn-sm" data-session-recheck="${esc(t.id)}">Recheck receipt</button>`:'<span class="status-muted">Expired</span>'}</div>`).join('')}
+      ${!recovery.length&&!expired.length?'<p class="surface-meta">No recent recovery items.</p>':''}
+    </div></section>
 
     <div class="surface">
       <div class="toolbar">
@@ -2109,7 +2103,7 @@ function renderOwnerPayments() {
                   <td data-label="Status"><span class="${r.status === 'applied' ? 'status-ok' : r.status === 'verified' ? 'status-warn' : 'status-muted'}">${esc(String(r.status).toUpperCase())}</span></td>
                   <td data-label="Created" class="num">${esc(formatDateTime(r.created_at))}</td>
                   <td data-label="Actions" class="col-right">
-                    ${r.status === 'verified' ? `<button class="btn btn-sm btn-primary" data-pay-reconcile="${r.id}">Reconcile</button>` : '<span class="status-muted">—</span>'}
+                    <button class="btn btn-sm" data-payment-detail="${esc(r.id)}">Details</button> ${r.status === 'verified' ? `<button class="btn btn-sm btn-primary" data-pay-reconcile="${r.id}">Reconcile</button>` : ''}
                   </td>
                 </tr>
               `).join('')}
@@ -2117,6 +2111,7 @@ function renderOwnerPayments() {
           </table>
         </div>
       `}
+      <div class="v2-pagination"><button class="btn btn-sm" data-payment-page="${Math.max(1,(pay?.page||1)-1)}" ${(pay?.page||1)<=1?'disabled':''}>‹ Previous</button><span>Page ${pay?.page||1} · ${Number(pay?.total||0).toLocaleString()} transactions</span><button class="btn btn-sm" data-payment-page="${(pay?.page||1)+1}" ${!pay?.hasMore?'disabled':''}>Next ›</button></div>
     </div>
   `;
 }
@@ -3406,7 +3401,7 @@ function bindWorkspaceEvents() {
           <div class="checkout-qr-card">
             <img class="checkout-qr-img" src="${esc(res.qrDataUrl)}" alt="UPI QR Code" />
             <div class="checkout-qr-meta">
-              <div class="cell-primary">Pay exact amount: <span class="mono">₹${esc(res.amountDisplay)}</span></div>
+              <div class="cell-primary">Pay exact amount: <span class="mono">${esc(res.amountDisplay)}</span></div>
               <div class="cell-sub">UPI ID: <span class="mono">${esc(res.upiId)}</span> · Ref: <span class="mono">${esc(res.txnRef)}</span></div>
             </div>
             <div class="row-actions">
@@ -3471,10 +3466,10 @@ function bindWorkspaceEvents() {
               clearInterval(slotPollTimer);
               slotPollTimer = null;
               const statusEl = document.getElementById('slot-upi-status');
-              if (statusEl) statusEl.textContent = `Session ${check.status}. Close and start a fresh checkout.`;
+              if (statusEl) statusEl.textContent = `Session ${check.status}. If you paid, use Verify before making another payment.`;
             }
           } catch {}
-        }, 5000);
+        }, 20000);
       } catch (err) {
         toast(err.message || 'Failed to start UPI checkout.', true);
         btn.disabled = false;
@@ -4350,9 +4345,24 @@ function bindWorkspaceEvents() {
   });
 
   // Owner Payments & Gateways events
+  document.getElementById('btn-fampay-config')?.addEventListener('click',()=>{
+    const fp=state.data.ownerPayments?.fampay||{};
+    openModal({title:'Configure FamPay UPI',submitLabel:'Save securely',bodyHtml:`
+      <div class="field"><label class="field-label">Gmail address</label><input type="email" class="input" name="gmailEmail" value="${esc(fp.gmailEmail||'')}" required></div>
+      <div class="field"><label class="field-label">Gmail app password</label><input type="password" class="input" name="gmailAppPassword" autocomplete="new-password" placeholder="${fp.hasAppPassword?'Leave blank to keep saved password':'Enter app password'}" ${fp.hasAppPassword?'':'required'}></div>
+      <div class="field"><label class="field-label">UPI ID</label><input class="input" name="upiId" value="${esc(fp.upiId||'')}" required></div>
+      <div class="field"><label class="field-label">Merchant name</label><input class="input" name="merchantName" value="${esc(fp.merchantName||'FileStore')}" required></div>
+      <div class="field"><label class="field-label">Authenticated receipt sender</label><input type="email" class="input" name="receiptSender" value="${esc(fp.receiptSender||'')}" required><small class="surface-meta">Use the exact sender from a genuine, authenticated bank receipt. Do not guess this address.</small></div>`,
+      onSubmit:async body=>{if(!body.gmailAppPassword)delete body.gmailAppPassword;await api('/api/panel/owner/gateways/fampay/config',{method:'POST',body});toast('Gateway configuration saved. Test before enabling.');await loadViewData('owner_payments');}});
+  });
+  appEl.querySelectorAll('[data-gw-test]').forEach(el=>el.addEventListener('click',async()=>{el.disabled=true;try{await api('/api/panel/owner/gateways/'+el.dataset.gwTest+'/test',{method:'POST'});toast('Connection test passed. No payment was made.');await loadViewData('owner_payments');}catch(e){toast(e.message,true);el.disabled=false;}}));
+  appEl.querySelectorAll('[data-payment-page]').forEach(el=>el.addEventListener('click',()=>{state.filters.paymentsPage=Number(el.dataset.paymentPage);loadViewData('owner_payments');}));
+  appEl.querySelectorAll('[data-session-recheck]').forEach(el=>el.addEventListener('click',()=>openModal({title:'Recheck authenticated receipt',submitLabel:'Recheck',bodyHtml:'<p>Only an authenticated matching receipt can recover this checkout.</p><div class="field"><label class="field-label">UTR (optional)</label><input class="input" name="utr" pattern="[0-9]{12}" maxlength="12" inputmode="numeric"></div>',onSubmit:async body=>{const r=await api('/api/panel/owner/payments/sessions/'+el.dataset.sessionRecheck+'/recheck',{method:'POST',body});toast('Verification result: '+r.status);await loadViewData('owner_payments');}})));
+  appEl.querySelectorAll('[data-payment-detail]').forEach(el=>el.addEventListener('click',async()=>{try{const d=await api('/api/panel/owner/payments/'+el.dataset.paymentDetail);const t=d.transaction;openModal({title:'Transaction #'+t.id,submitLabel:'Done',bodyHtml:`<div class="kv-list">${[['Status',t.status],['Gateway',t.method],['Amount',formatMoney(t.amountMinor,t.currency)],['User',t.userId],['Checkout',t.sessionId],['Provider reference',t.externalId],['UTR',t.utr]].map(([k,v])=>`<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-val mono">${esc(v??'—')}</span></div>`).join('')}</div><p class="surface-meta">For a refund investigation, use the provider reference. No refund is issued from this panel; wallet and access reversals require accounting reconciliation.</p>`,onSubmit:async()=>true});}catch(e){toast(e.message,true);}}));
   appEl.querySelectorAll('[data-pay-status]').forEach((el) => {
     el.addEventListener('click', () => {
       state.filters.paymentsStatus = el.dataset.payStatus;
+      state.filters.paymentsPage=1;
       state.filters.paymentsSearch = '';
       loadViewData('owner_payments');
     });
@@ -4360,6 +4370,7 @@ function bindWorkspaceEvents() {
   document.getElementById('pay-search-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     state.filters.paymentsSearch = document.getElementById('pay-search-input')?.value || '';
+    state.filters.paymentsPage=1;
     loadViewData('owner_payments');
   });
   appEl.querySelectorAll('[data-pay-reconcile]').forEach((el) => {

@@ -108,10 +108,12 @@ export async function handleDeliveryBotRoutes({ req, res, method, pathname, auth
           const slots = await getCreatorBotSlotQuota(pool, ownerScope, auth.isOwner);
           return respond(res, 200, { status: 'applied', paid: true, slots });
         }
-        if (sess.status === 'expired' || sess.status === 'failed') {
+        if (sess.status === 'failed' || (sess.status === 'expired' && action==='status')) {
           return respond(res, 200, { status: sess.status, paid: false });
         }
-        const body = method === 'POST' ? await readJsonBody(req) : {};
+        if(action==='status')return respond(res,200,{status:new Date(sess.expires_at)<=new Date()&&sess.status==='pending'?'expired':sess.status,paid:false});
+        if(method!=='POST')return respond(res,405,{error:'Use POST to verify payment.'});
+        const body = await readJsonBody(req);
         const submittedUtr = action === 'verify' && body.utr ? String(body.utr).trim() : null;
         const result = await verifyFamPaySession(pool, config, sessionId, { userId: auth.userId, submittedUtr });
         const paid = result.status === 'verified' || result.status === 'applied';

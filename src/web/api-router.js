@@ -134,6 +134,7 @@ import {
   getPaymentReconciliationStats,
   listPaymentTransactions,
   searchPaymentTransactions,
+  getPaymentTransactionDetail,
   getPaymentAnalytics,
 } from '../admin/dashboard-repository.js';
 import { getOperationalHealth } from '../admin/operational-health.js';
@@ -149,9 +150,13 @@ import {
 import {
   listPaymentMethods,
   disablePaymentMethod,
+  listExpiredPaymentSessions,
+  listPaymentRecoveryFailures,
 } from '../payments/repository.js';
 import {
   enableFamPay,
+  saveFamPayConfig,
+  testFamPayImapConnection,
   loadFamPayConfig,
   createFamPayCheckout,
   verifyFamPaySession,
@@ -170,6 +175,7 @@ import {
 } from '../delivery/start-message-repository.js';
 import {
   enableTelegramStars,
+  testTelegramStars,
   loadStarsConfig,
   getTelegramStarsPrice,
   setTelegramStarsPrice,
@@ -397,7 +403,7 @@ export async function handlePanelApiRequest(req, res, state, logger) {
       // Owner withdrawal administration is handled by the dedicated module.
       if (await handleOwnerWithdrawalRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody, listWithdrawalRequests, approveWithdrawalPaid, rejectWithdrawalRefund, notifyWithdrawalOutcome, logger })) return;
 
-      if (await handleOwnerPaymentRoutes({ req, res, method, pathname, auth, pool, config, parsedUrl, sendJson, readJsonBody, searchPaymentTransactions, listPaymentTransactions, listPaymentMethods, applyVerifiedPayment, adminIds, disablePaymentMethod, enableFamPay, enableTelegramStars })) return;
+      if (await handleOwnerPaymentRoutes({ req, res, method, pathname, auth, pool, config, state, parsedUrl, sendJson, readJsonBody, searchPaymentTransactions, listPaymentTransactions, listPaymentMethods, applyVerifiedPayment, adminIds, disablePaymentMethod, enableFamPay, enableTelegramStars, loadFamPayConfig,saveFamPayConfig,testFamPayImapConnection,loadStarsConfig,testTelegramStars,verifyFamPaySession,listExpiredPaymentSessions,listPaymentRecoveryFailures,getPaymentTransactionDetail,getPaymentAnalytics })) return;
 
       // Owner premium membership routes are handled by the dedicated module.
       if (await handleOwnerPremiumRoutes({ res, method, pathname, auth, pool, sendJson, readJsonBody, parseTelegramUserId, parsePositiveInt, grantPremiumMembership, revokePremiumMembership })) return;

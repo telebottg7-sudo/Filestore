@@ -1,3 +1,4 @@
+import { normalizeReceiptSender, authenticatedReceipt, receiptMatchesPayment } from './receipt-security.js';
 import { signalRuntime } from '../database/eco.js';
 import { ImapFlow } from 'imapflow';
 import QRCode from 'qrcode';
@@ -17,7 +18,6 @@ const METHOD = 'fampay';
 const CURRENCY = 'INR';
 const FAMPAY_EXPIRY_MS = 15 * 60 * 1000;
 const AMOUNT_ALLOCATION_LOCK_ID = 74290211;
-const MAX_EMAIL_AGE_MS = 20 * 60 * 1000;
 
 export function normalizeGmailAddress(email) {
   const clean = String(email ?? '').trim().toLowerCase();
@@ -89,16 +89,18 @@ export async function loadFamPayConfig(pool, tokenEncryptionKey) {
     lastTestStatus: row.last_test_status ?? 'unknown',
     lastTestError: row.last_test_error ?? null,
     gmailEmail,
+    receiptSender:pub.receiptSender??null,
     upiId,
     merchantName,
     hasAppPassword: Boolean(row.secret_ciphertext),
     gmailAppPassword,
-    isConfigured: Boolean(gmailEmail && upiId && row.secret_ciphertext),
+    isConfigured: Boolean(gmailEmail && upiId && gmailAppPassword && pub.receiptSender),
   };
 }
 
 export async function saveFamPayConfig(pool, config, updates, adminId) {
   const current = await loadFamPayConfig(pool, config.tokenEncryptionKey);
+  const receiptSender=updates.receiptSender!==undefined?normalizeReceiptSender(updates.receiptSender):current.receiptSender;
   const gmailEmail = updates.gmailEmail !== undefined
     ? normalizeGmailAddress(updates.gmailEmail)
     : current.gmailEmail;
@@ -126,10 +128,11 @@ export async function saveFamPayConfig(pool, config, updates, adminId) {
 
   const publicConfig = {
     ...(gmailEmail ? { gmailEmail } : {}),
+    ...(receiptSender ? { receiptSender } : {}),
     ...(upiId ? { upiId } : {}),
     merchantName,
   };
-  const isComplete = Boolean(gmailEmail && upiId && ciphertext);
+  const isComplete = Boolean(gmailEmail && upiId && gmailAppPassword && receiptSender);
   const setupStatus = isComplete ? 'configured' : 'not_configured';
 
   await pool.query(
@@ -137,6 +140,7 @@ export async function saveFamPayConfig(pool, config, updates, adminId) {
      SET public_config = $2::jsonb,
          secret_ciphertext = $3,
          setup_status = $4,
+         is_enabled = FALSE,
          last_test_status = 'unknown',
          last_test_error = NULL,
          updated_by = $5,
@@ -153,6 +157,7 @@ export async function enableFamPay(pool, config, adminId) {
   if (!current.gmailEmail) throw new Error('Set Gmail address first.');
   if (!current.hasAppPassword || !current.gmailAppPassword) throw new Error('Set Gmail App Password first.');
   if (!current.upiId) throw new Error('Set FamPay UPI ID first.');
+  if (!current.receiptSender) throw new Error('Set the authenticated receipt sender in Payment Center first.');
 
   await pool.query(
     `UPDATE payment_methods
@@ -323,7 +328,8 @@ export async function testFamPayImapConnection(pool, config, imapClientFactory =
   }
 }
 
-export async function fetchRecentFamPayEmails(gmailEmail, gmailAppPassword, sinceDate, imapClientFactory = createDefaultImapClient) {
+export async function fetchRecentFamPayEmails(gmailEmail, gmailAppPassword, sinceDate, imapClientFactory = createDefaultImapClient, receiptSender=null) {
+  if(!receiptSender)throw new Error('Trusted payment receipt sender is not configured.');
   const client = imapClientFactory(gmailEmail, gmailAppPassword);
   const parsed = [];
   await client.connect();
@@ -331,15 +337,17 @@ export async function fetchRecentFamPayEmails(gmailEmail, gmailAppPassword, sinc
     const lock = await client.getMailboxLock('INBOX');
     try {
       const searchSince = new Date((sinceDate ? new Date(sinceDate).getTime() : Date.now()) - 24 * 60 * 60 * 1000);
-      const uids = await client.search({ since: searchSince }, { uid: true });
-      const recentUids = Array.isArray(uids) ? uids.slice(-40) : [];
+      const uids = await client.search({ since: searchSince, from:receiptSender }, { uid: true });
+      const recentUids = Array.isArray(uids) ? uids.slice(-100) : [];
       if (!recentUids.length) return [];
 
       for await (const msg of client.fetch(recentUids, { uid: true, envelope: true, internalDate: true, source: true }, { uid: true })) {
+        if(!authenticatedReceipt(msg,receiptSender))continue;
         const fromList = msg.envelope?.from ?? [];
         const from = fromList.map((entry) => `${entry.name ?? ''} <${entry.address ?? ''}>`).join(', ');
         const subject = msg.envelope?.subject ?? '';
-        const date = msg.internalDate ?? msg.envelope?.date ?? new Date();
+        const date = msg.internalDate;
+        if(!date)continue;
         const messageId = msg.envelope?.messageId ?? null;
         const emailPayment = parseFamPayEmail({
           from,
@@ -558,24 +566,11 @@ async function isEmailReceiptAlreadyUsed(pool, receipt) {
   return rowCount > 0;
 }
 
-function receiptMatchesSession(receipt, session, submittedUtr = null) {
-  if (Number(receipt.amountMinor) !== Number(session.expected_amount_minor)) return false;
-
-  const emailMs = new Date(receipt.date).getTime();
-  const createdMs = new Date(session.created_at).getTime();
-  if (!Number.isFinite(emailMs)) return false;
-  if (emailMs < createdMs - 120_000) return false;
-  if (Date.now() - emailMs > MAX_EMAIL_AGE_MS) return false;
-
-  if (submittedUtr) {
-    if (!receipt.utr || receipt.utr !== submittedUtr) return false;
-  } else if (receipt.txnRef && session.metadata?.txnRef && receipt.txnRef !== session.metadata.txnRef) {
-    return false;
-  }
-  return true;
+function receiptMatchesSession(receipt, session, submittedUtr = null, late=false) {
+  return receiptMatchesPayment(receipt,session,submittedUtr,Date.now(),late);
 }
 
-async function settleMatchedFamPaySession(pool, session, receipt, config = null) {
+async function settleMatchedFamPaySession(pool, session, receipt, config = null, late=false) {
   const eventReceipt = await recordProviderEvent(pool, {
     method: METHOD,
     eventId: receipt.eventId,
@@ -603,6 +598,7 @@ async function settleMatchedFamPaySession(pool, session, receipt, config = null)
       batchLinkId: session.batch_link_id ?? null,
       amountMinor: Number(session.expected_amount_minor),
       currency: session.currency,
+      allowExpiredFamPayReceipt:late,
     });
     const fulfilled = await applyVerifiedPayment(pool, verified.transaction.id, { adminIds: config?.adminIds ?? [] });
     await markProviderEvent(pool, eventReceipt.event.id, 'processed', verified.transaction.id);
@@ -643,9 +639,8 @@ export async function verifyFamPaySession(pool, config, sessionId, { userId = nu
       return { status: 'verified', session, fulfilled, transactionId: txRes.rows[0].id };
     }
   }
-  if (session.status !== 'pending' || new Date(session.expires_at) <= new Date()) {
-    return { status: 'expired', session };
-  }
+  const late=session.status==='expired'||new Date(session.expires_at)<=new Date();
+  if(!['pending','expired'].includes(session.status)|| (late&&Date.now()-new Date(session.expires_at).getTime()>86400000))return {status:'expired',session};
 
   let cleanUtr = null;
   if (submittedUtr !== null && submittedUtr !== undefined) {
@@ -656,19 +651,19 @@ export async function verifyFamPaySession(pool, config, sessionId, { userId = nu
   }
 
   const fpConfig = await loadFamPayConfig(pool, config.tokenEncryptionKey);
-  if (!fpConfig.isEnabled || !fpConfig.gmailEmail || !fpConfig.gmailAppPassword) {
+  if (!fpConfig.isEnabled || !fpConfig.isConfigured || !fpConfig.gmailAppPassword) {
     throw new Error('FamPay verification is currently disabled.');
   }
 
-  const emails = await fetchRecentFamPayEmails(fpConfig.gmailEmail, fpConfig.gmailAppPassword, session.created_at, imapClientFactory);
+  const emails = await fetchRecentFamPayEmails(fpConfig.gmailEmail, fpConfig.gmailAppPassword, session.created_at, imapClientFactory,fpConfig.receiptSender);
   for (const receipt of emails) {
-    if (!receiptMatchesSession(receipt, session, cleanUtr)) continue;
+    if (!receiptMatchesSession(receipt, session, cleanUtr,late)) continue;
     if (await isEmailReceiptAlreadyUsed(pool, receipt)) continue;
-    const settled = await settleMatchedFamPaySession(pool, session, receipt, config);
+    const settled = await settleMatchedFamPaySession(pool, session, receipt, config,late);
     return { status: 'verified', ...settled };
   }
 
-  return { status: 'pending', session };
+  return { status: late?'expired':'pending', session };
 }
 
 const FAMPAY_SCAN_LOCK_ID = 74290212;
@@ -698,13 +693,14 @@ export async function scanPendingFamPaySessions(pool, config, logger, imapClient
         return [];
       }
     } catch {
-      // Allow scan to proceed in mock/test environments
+      lockClient?.release();
+      return [];
     }
   }
 
   try {
     const earliestCreated = sessions[0].created_at;
-    const emails = await fetchRecentFamPayEmails(fpConfig.gmailEmail, fpConfig.gmailAppPassword, earliestCreated, imapClientFactory);
+    const emails = await fetchRecentFamPayEmails(fpConfig.gmailEmail, fpConfig.gmailAppPassword, earliestCreated, imapClientFactory,fpConfig.receiptSender);
     if (!emails.length) return [];
 
     const settledResults = [];

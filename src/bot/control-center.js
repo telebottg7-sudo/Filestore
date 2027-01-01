@@ -478,7 +478,7 @@ const PROMPT_CONFIGS = {
   },
   fampay_all: {
     back: 'cc:fampay_cfg',
-    prompt: '💳 Send your Gmail + App Password + FamPay UPI ID separated by pipes:\ngmail_email|gmail_app_password|upi_id|merchant_name(optional)\n\n📌 Example:\nyourname@gmail.com|abcd efgh ijkl mnop|yourname@fam|FileStore\n\n🔒 Your message will be deleted immediately for security.',
+    prompt: '💳 Send your Gmail + App Password + FamPay UPI ID separated by pipes:\ngmail_email|gmail_app_password|upi_id|merchant_name(optional)|receipt_sender\n\n📌 Example:\nyourname@gmail.com|abcd efgh ijkl mnop|yourname@fam|FileStore\n\n🔒 Your message will be deleted immediately for security.',
   },
   fampay_gmail: {
     back: 'cc:fampay_cfg',
@@ -2034,6 +2034,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       `📧 Gmail Address: ${maskEmail(fp.gmailEmail)}`,
       `🔑 Gmail App Password: ${fp.hasAppPassword ? '🔒 Saved (encrypted)' : '❌ Not set'}`,
       `📲 FamPay UPI ID: ${fp.upiId ?? '❌ Not set'}`,
+      `📧 Trusted receipt sender: ${fp.receiptSender??'Required — configure in Payment Center'}`,
       `🏪 Merchant Name: ${fp.merchantName}`,
       '',
       '⚡ How it works:',
@@ -3111,12 +3112,13 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
         case 'fampay_all': {
           try { await ctx.deleteMessage(); } catch {}
           const fields = text.split('|').map((s) => s.trim());
-          if (fields.length < 3 || fields.length > 4) throw new Error('Use: gmail_email|gmail_app_password|upi_id|merchant_name(optional)');
+          if (fields.length < 3 || fields.length > 5) throw new Error('Use: gmail_email|gmail_app_password|upi_id|merchant_name(optional)|receipt_sender');
           const saved = await saveFamPayConfig(pool, config, {
             gmailEmail: fields[0],
             gmailAppPassword: fields[1],
             upiId: fields[2],
             ...(fields[3] ? { merchantName: fields[3] } : {}),
+            ...(fields[4] ? {receiptSender:fields[4]} : {}),
           }, ctx.from.id);
           return ctx.reply(
             `✅ FamPay credentials saved!\n━━━━━━━━━━━━━━━━━━\n📧 Gmail: ${maskEmail(saved.gmailEmail)}\n🏦 UPI ID: ${saved.upiId}\n🏷 Merchant: ${saved.merchantName}\n🔒 App Password: Encrypted`,

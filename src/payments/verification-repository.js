@@ -102,6 +102,7 @@ export async function recordVerifiedPayment(pool, payment) {
     );
     if (!sessionResult.rowCount) throw new Error('Payment session not found.');
     const session = sessionResult.rows[0];
+    const lateAllowed=(method==='telegram_stars'&&payment.allowExpiredSession===true)||(method==='fampay'&&payment.allowExpiredFamPayReceipt===true&&Date.now()-new Date(session.expires_at).getTime()<=86400000);
     const sessionMatches = String(session.user_telegram_id) === String(userId) && session.method === method &&
       session.purpose === purpose && Number(session.expected_amount_minor) === amountMinor && session.currency === currency &&
       (session.plan_id == null ? payment.planId == null : String(session.plan_id) === String(payment.planId)) &&
@@ -109,7 +110,7 @@ export async function recordVerifiedPayment(pool, payment) {
       (session.batch_link_id == null ? payment.batchLinkId == null : String(session.batch_link_id) === String(payment.batchLinkId)) &&
       (session.paid_link_id == null ? payment.paidLinkId == null : String(session.paid_link_id) === String(payment.paidLinkId));
     if (!sessionMatches) throw new Error('Verified payment does not match the checkout session.');
-    if (new Date(session.expires_at) <= new Date() && session.status === 'pending' && !(payment.method === 'telegram_stars' && payment.allowExpiredSession === true)) throw new Error('Payment session expired.');
+    if (new Date(session.expires_at) <= new Date() && session.status === 'pending' && !lateAllowed) throw new Error('Payment session expired.');
     const prior = await client.query(
       'SELECT id, user_telegram_id, method, external_transaction_id, purpose, plan_id, file_id, batch_link_id, paid_link_id, amount_minor, currency, status, session_id, verified_at FROM payment_transactions WHERE method = $1 AND external_transaction_id = $2 LIMIT 1 FOR UPDATE',
       [method, transactionId],
@@ -127,7 +128,7 @@ export async function recordVerifiedPayment(pool, payment) {
       await client.query('COMMIT');
       return { duplicate: true, transaction: tx };
     }
-    if (session.status !== 'pending' && !(method === 'telegram_stars' && payment.allowExpiredSession === true && session.status === 'expired')) throw new Error('Payment session is no longer pending.');
+    if (session.status !== 'pending' && !(lateAllowed && session.status === 'expired')) throw new Error('Payment session is no longer pending.');
     const utr = payment.utr ? String(payment.utr).trim().slice(0, 64) : null;
     const inserted = await client.query(
       `INSERT INTO payment_transactions (user_telegram_id, method, external_transaction_id, utr, purpose, plan_id, file_id, batch_link_id, paid_link_id, amount_minor, currency, status, session_id, verified_at)

@@ -152,16 +152,17 @@ export function registerPaymentAdminCommands(bot, pool, config, logger) {
 
   bot.command('fampay_set', async (ctx) => {
     const raw = getCommandArgText(ctx);
-    if (!raw) return ctx.reply('ℹ️ Usage: /admin fampay_set <gmail_email>|<gmail_app_password>|<upi_id>|[merchant_name]');
+    if (!raw) return ctx.reply('ℹ️ Usage: /admin fampay_set <gmail_email>|<gmail_app_password>|<upi_id>|[merchant_name]|<receipt_sender>');
     try { await ctx.deleteMessage(); } catch {}
     try {
       const fields = raw.split('|').map((s) => s.trim());
-      if (fields.length < 3 || fields.length > 4) throw new Error('Use: gmail_email|gmail_app_password|upi_id|merchant_name(optional)');
+      if (fields.length < 3 || fields.length > 5) throw new Error('Use: gmail_email|gmail_app_password|upi_id|merchant_name(optional)|receipt_sender');
       const saved = await saveFamPayConfig(pool, config, {
         gmailEmail: fields[0],
         gmailAppPassword: fields[1],
         upiId: fields[2],
         ...(fields[3] ? { merchantName: fields[3] } : {}),
+        ...(fields[4] ? {receiptSender:fields[4]} : {}),
       }, ctx.from.id);
       await ctx.reply(
         `✅ FamPay Configuration Saved!\n━━━━━━━━━━━━━━━━━━\n📧 Gmail: ${maskEmail(saved.gmailEmail)}\n🏦 UPI ID: ${saved.upiId}\n🏷 Merchant: ${saved.merchantName}\n🔒 App Password: ${saved.hasAppPassword ? 'Encrypted & saved' : 'Missing'}\n\n🧪 Run /admin payment_test fampay and /admin payment_enable fampay to activate.`,

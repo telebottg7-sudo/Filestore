@@ -94,6 +94,7 @@ test('setTelegramStarsPrice, enableTelegramStars, and testTelegramStars manage S
     last_test_error: null,
   };
   const pool = {
+    connect:async()=>({query:(...args)=>pool.query(...args),release(){}}),
     query: async (sql, args = []) => {
       if (sql.includes('SELECT is_enabled, public_config, setup_status')) {
         return { rowCount: 1, rows: [{ ...state }] };

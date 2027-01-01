@@ -125,14 +125,14 @@ export async function listPaymentTransactions(pool, { limit = 5, offset = 0, sta
   const [countResult, rowsResult] = await Promise.all([
     pool.query('SELECT COUNT(*)::int AS total FROM payment_transactions' + where, safeStatus === 'all' ? [] : [safeStatus]),
     pool.query(
-      'SELECT id, user_telegram_id, method, purpose, amount_minor, currency, status, external_transaction_id, created_at FROM payment_transactions' + where + ' ORDER BY created_at DESC LIMIT ' + limitIndex + ' OFFSET ' + offsetIndex,
+      'SELECT id, user_telegram_id, method, purpose, amount_minor, currency, status, external_transaction_id, created_at FROM payment_transactions' + where + ' ORDER BY created_at DESC, id DESC LIMIT ' + limitIndex + ' OFFSET ' + offsetIndex,
       queryParams,
     ),
   ]);
   return { rows: rowsResult.rows, total: Number(countResult.rows[0]?.total ?? 0), limit: safeLimit, offset: safeOffset, status: safeStatus };
 }
 
-export async function searchPaymentTransactions(pool, searchTerm, limit = 10) {
+export async function searchPaymentTransactions(pool, searchTerm, limit = 10, offset=0) {
   const term = String(searchTerm ?? '').trim().slice(0, 128);
   if (!term) return { rows: [], total: 0, term: '' };
   const safeLimit = Math.max(1, Math.min(Number(limit) || 10, 10));
@@ -152,8 +152,8 @@ export async function searchPaymentTransactions(pool, searchTerm, limit = 10) {
        WHERE id::text = $1 OR user_telegram_id::text = $1
           OR external_transaction_id ILIKE $2
           OR utr ILIKE $2
-       ORDER BY created_at DESC LIMIT $3`,
-      [...params, safeLimit],
+       ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4`,
+      [...params, safeLimit,Math.max(0,Math.trunc(Number(offset)||0))],
     ),
   ]);
   return { rows: rowsResult.rows, total: Number(countResult.rows[0]?.total ?? 0), term, limit: safeLimit };
