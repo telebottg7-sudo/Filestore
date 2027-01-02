@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createMainBot } from '../src/bot/main.js';
-import { registerControlCenter, buildPublicMenuKeyboard } from '../src/bot/control-center.js';
+import { registerControlCenter, buildPublicMenuKeyboard, CREATOR_MENU_CATEGORIES } from '../src/bot/control-center.js';
 import { listStorageChannels, setStorageEnabled } from '../src/storage/repository.js';
 import { getIndexedFile } from '../src/storage/file-query.js';
 import { createDeliveryBot } from '../src/delivery/bot.js';
@@ -41,10 +41,10 @@ function findAction(bot, data) {
 
 test('buildPublicMenuKeyboard stays within 64-byte callback_data limit and exposes creator links, Delivery Bot, and Web Setup (/token)', () => {
   const kb = buildPublicMenuKeyboard();
-  const buttons = kb.inline_keyboard.flat();
+  const buttons = [...kb.inline_keyboard.flat(), ...Object.values(CREATOR_MENU_CATEGORIES).flatMap(category => category.rows.flat())];
   const forbidden = new Set([
     'cc:dash', 'cc:health', 'cc:plans', 'cc:payments', 'cc:autodel', 'cc:wdq:pending:0', 'cc:jobs',
-    'cc:storage', 'cc:short', 'cc:fsub', 'cc:cplans', 'cc:me', 'cc:broadcast',
+    'cc:storage', 'cc:short', 'cc:fsub', 'cc:broadcast',
   ]);
   for (const btn of buttons) {
     assert.ok(!forbidden.has(btn.callback_data), `Public menu must not expose setup/owner callback ${btn.callback_data}`);
@@ -357,11 +357,15 @@ test('Creator Hub renders rich HTML cards safely and /guide opens interactive mu
   assert.equal(homeReply.options.parse_mode, 'HTML');
   assert.match(homeReply.text, /FileStore Creator Hub/);
   assert.match(homeReply.text, /Alice &lt;Pro&gt; &amp; Co/);
+  assert.doesNotMatch(homeReply.text, /Workspace Overview/);
+  assert.ok(homeReply.options.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='cc:uguide:overview'));
+  const workspace = findAction(bot, 'cc:creator_workspace');
+  await workspace.handler({from:{id:4242,first_name:'Alice'},answerCbQuery:async()=>{},editMessageText:async(text,options)=>{homeReply={text,options};}});
   assert.match(homeReply.text, /Workspace Overview/);
   assert.match(homeReply.text, /Creator Wallet/);
   assert.match(homeReply.text, /150\.00 INR/);
   assert.match(homeReply.text, /creator@fam/);
-  assert.ok(homeReply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:uguide:overview'));
+  assert.ok(homeReply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:home'));
 
   // 2. /guide opens overview and every chapter tab renders cleanly within 64-byte callback_data limit
   const guideCmd = bot.commands.find((c) => c.name === 'guide')?.handler;

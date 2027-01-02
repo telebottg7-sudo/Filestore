@@ -160,6 +160,25 @@ export function normalizeStartMessage(raw) {
   return normalized;
 }
 
+export function normalizeStartButtons(raw = []) {
+  if (!Array.isArray(raw) || raw.length > 4) throw Object.assign(new Error('Use up to four welcome buttons.'), {statusCode:400});
+  return raw.map((item) => {
+    const text = String(item?.text ?? '').trim();
+    const url = validateStartImageUrl(item?.url);
+    if (!text || text.length > 64 || !url) throw Object.assign(new Error('Each button needs a label of 1–64 characters and an HTTPS URL.'), {statusCode:400});
+    return {text,url};
+  });
+}
+
+export function buildDeliveryStartKeyboard(mainBotUsername, customButtons = []) {
+  const clone = buildDeliveryStartCloneMeta(mainBotUsername).replyMarkup.reply_markup?.inline_keyboard?.[0] || [];
+  return {inline_keyboard:[
+    [{text:'💎 Buy Premium',callback_data:'fs_prem_list'},{text:'📁 Paid Files',callback_data:'fs_file_list'}],
+    [{text:'👤 My Account',callback_data:'fs_me'},...clone],
+    ...normalizeStartButtons(customButtons || []).map(button => [button]),
+  ]};
+}
+
 export function buildStartImagePreviewUrl(row) {
   if (!row) return null;
   if (row.start_image_data && ALLOWED_IMAGE_MIMES.has(row.start_image_mime)) {
@@ -183,7 +202,8 @@ export function serializeStartConfig(row) {
     botId: Number(row.id),
     username: row.username ?? null,
     startMessage: row.start_message ?? '',
-    hasCustomStartMessage: Boolean(row.start_message || hasUpload || hasUrl),
+    startButtons: row.start_buttons ?? [],
+    hasCustomStartMessage: Boolean(row.start_message || hasUpload || hasUrl || row.start_buttons?.length),
     hasStartImage: hasUpload || hasUrl,
     imageMode,
     imageUrl: row.start_image_url ?? null,
@@ -197,7 +217,7 @@ export async function getDeliveryBotStartConfig(pool, botId, ownerScope = undefi
   const id = parsePositiveInt(botId, 'Bot ID');
   const scope = buildScopeClause(ownerScope, 2);
   const { rows } = await pool.query(
-    `SELECT id, username, owner_telegram_id, start_message, start_image_url, start_image_data, start_image_mime, start_updated_at
+    `SELECT id, username, owner_telegram_id, start_message, start_image_url, start_image_data, start_image_mime, start_updated_at, start_buttons
      FROM delivery_bots
      WHERE id = $1 ${scope.clause}
      LIMIT 1`,
@@ -265,18 +285,20 @@ export async function saveDeliveryBotStartConfig(pool, botId, ownerScope, payloa
     }
   }
 
-  const scope = buildScopeClause(ownerScope, 6);
+  const nextButtons = payload.clear === true ? [] : normalizeStartButtons(payload.startButtons ?? existing.start_buttons ?? []);
+  const scope = buildScopeClause(ownerScope, 7);
   const { rows } = await pool.query(
     `UPDATE delivery_bots
      SET start_message = $2,
          start_image_url = $3,
          start_image_data = $4,
          start_image_mime = $5,
+         start_buttons = $6::jsonb,
          start_updated_at = NOW(),
          updated_at = NOW()
      WHERE id = $1 ${scope.clause}
-     RETURNING id, username, owner_telegram_id, start_message, start_image_url, start_image_data, start_image_mime, start_updated_at`,
-    [id, nextMessage, nextImageUrl, nextImageData, nextImageMime, ...scope.params],
+     RETURNING id, username, owner_telegram_id, start_message, start_image_url, start_image_data, start_image_mime, start_updated_at, start_buttons`,
+    [id, nextMessage, nextImageUrl, nextImageData, nextImageMime, JSON.stringify(nextButtons), ...scope.params],
   );
   cacheDeletePrefix(DELIVERY_BOT_CACHE_PREFIX);
   return rows[0] ?? null;
@@ -361,7 +383,7 @@ export async function sendCustomStartMessage(
 
   if (!renderedText && !photoSource) return false;
 
-  const { replyMarkup } = buildDeliveryStartCloneMeta(mainBotUsername);
+  const replyMarkup = {reply_markup:buildDeliveryStartKeyboard(mainBotUsername, startConfig.start_buttons)};
   const finalText = appendStartCloneNote(renderedText, mainBotUsername, MAX_START_MESSAGE_LENGTH);
 
   if (photoSource && typeof ctx.replyWithPhoto === 'function') {

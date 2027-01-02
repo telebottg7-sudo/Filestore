@@ -513,7 +513,6 @@ test('Delivery Bot enforces Owner global Force-Sub channels with Main Bot fallba
   assert.equal(edited.length, 2);
   assert.match(edited[1].text, /verification passed/i);
 
-  await sendStart(7777, '/start s_owner1', 5);
   assert.equal(queuedJobs.length, 1);
   assert.match(replies[2].text, /Delivery queued/);
 });
@@ -613,17 +612,6 @@ test('Main Bot enforces Owner global Force-Sub for non-admin users while allowin
   assert.equal(edited.length, 1);
   assert.match(edited[0].text, /verification passed/i);
 
-  await mainBot.handleUpdate({
-    update_id: 4,
-    message: {
-      message_id: 4,
-      date: 1700000004,
-      chat: { id: 8888, type: 'private' },
-      from: { id: 8888, is_bot: false, first_name: 'Creator' },
-      text: '/start',
-      entities: [{ offset: 0, length: 6, type: 'bot_command' }],
-    },
-  });
   assert.equal(replies.length, 3);
   assert.match(replies[2].text, /Creator Hub/);
 });

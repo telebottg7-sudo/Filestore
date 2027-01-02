@@ -1,3 +1,4 @@
+import { createPendingStarts } from '../bot/pending-start.js';
 import { Telegraf, Markup } from 'telegraf';
 import { isAdmin } from '../bot/admin-guard.js';
 import { getIndexedFile } from '../storage/file-query.js';
@@ -29,6 +30,7 @@ import { formatMoney } from '../utils/validation.js';
 import {
   appendStartCloneNote,
   buildDeliveryStartCloneMeta,
+  buildDeliveryStartKeyboard,
   getCachedDeliveryBotStartConfig,
   normalizeMainBotUsername,
   sendCustomStartMessage,
@@ -87,10 +89,11 @@ async function enforceForceSub(ctx, telegram, pool, userId, logger, promptSuffix
     const actionPrompt = hasRequestMode
       ? 'Please join / send a join request to the channel(s) below to unlock access:'
       : 'Please join the required channel(s) below to unlock access:';
-    await ctx.reply(
-      `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>${escapeHtml(promptSuffix)}</i>`,
+    const sent = await ctx.reply(
+      `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>${escapeHtml(ctx.state?.rememberPendingStart ? 'Join and tap Verify to continue automatically.' : promptSuffix)}</i>`,
       { ...HTML, ...getMissingSubscriptionMarkup(forceSub.missing, ownerId) },
     );
+    ctx.state?.rememberPendingStart?.(ownerId, sent?.message_id);
   }
   return forceSub;
 }
@@ -199,6 +202,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   if (!token) return null;
   const bot = new Telegraf(token);
   const pendingUtrInputs = new Map();
+  const pendingStarts = createPendingStarts();
   let worker;
   let broadcastWorker;
   let autoDeleteWorker;
@@ -331,6 +335,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   }
 
   async function renderPremiumPlans(ctx, edit = false, ownerId = botOwnerScope) {
+    if (ctx.callbackQuery?.message?.photo) edit = false;
     const { enabledPlanCount, options } = await loadPremiumCheckoutOptions(ownerId);
     const isCreatorPlans = ownerId !== null && ownerId !== undefined;
     if (!options.length) {
@@ -739,9 +744,12 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     );
   }
 
-  bot.command('start', async (ctx) => {
+  async function handleStart(ctx, payloadOverride) {
     await upsertTelegramUser(pool, ctx.from);
-    const payload = (ctx.startPayload ?? getCommandArgs(ctx)[0] ?? '').trim();
+    const payload = String(payloadOverride ?? ctx.startPayload ?? getCommandArgs(ctx)[0] ?? '').trim();
+    pendingStarts.clear(ctx.from.id);
+    ctx.state ??= {};
+    if (!ctx.chat?.type || ctx.chat.type === 'private') ctx.state.rememberPendingStart = (ownerScope, messageId) => pendingStarts.remember(ctx.from.id, { payload, ownerScope, messageId });
     if (!payload) {
       const adminCaller = Array.isArray(config?.adminIds) && config.adminIds.length > 0 && isAdmin(ctx.from.id, config.adminIds);
       if (!adminCaller) {
@@ -814,17 +822,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
           ].join('\n'),
           mainBotUsername,
         );
-        const userKeyboard = [
-          [
-            { text: '💎 Buy Premium', callback_data: 'fs_prem_list' },
-            { text: '📁 Paid Files', callback_data: 'fs_file_list' },
-          ],
-          [
-            { text: '👤 My Account', callback_data: 'fs_me' },
-            ...cloneButtonRow,
-          ],
-        ];
-        await ctx.reply(defaultWelcome, { ...HTML, reply_markup: { inline_keyboard: userKeyboard } });
+        await ctx.reply(defaultWelcome, { ...HTML, reply_markup: buildDeliveryStartKeyboard(mainBotUsername, customStart?.start_buttons) });
       }
       return;
     }
@@ -859,7 +857,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
         if (!shareLink.is_enabled) {
           return ctx.reply('⏸ This share link is currently disabled.');
         }
-        await recordLinkOpen(pool, 'share', shareLink.id, ctx.from.id, workerScope.deliveryBotId).catch((error) => logger.warn({ error: error.message }, 'Share link view tracking failed'));
+        if (payloadOverride === undefined) await recordLinkOpen(pool, 'share', shareLink.id, ctx.from.id, workerScope.deliveryBotId).catch((error) => logger.warn({ error: error.message }, 'Share link view tracking failed'));
         const activeItems = shareLink.items.filter((item) => item.file_status === 'active');
         if (!activeItems.length) {
           return ctx.reply('📭 No active media files remain in this share link.');
@@ -921,7 +919,8 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       logger.error({ error: error.message, userId: ctx.from.id }, 'Deep-link start fulfillment failed');
       return ctx.reply('❌ Could not process this link right now. Please try again later.');
     }
-  });
+  }
+  bot.command('start', (ctx) => handleStart(ctx));
 
   bot.command('paid', async (ctx) => {
     const linkCode = getCommandArgs(ctx)[0] ?? '';
@@ -1059,6 +1058,11 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       const result = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, ownerScope, { fallbackTelegram });
       await logForceSubEvent(pool, logger, result.passed ? 'force_sub_verified' : 'force_sub_blocked', ctx.from.id, result);
       if (result.passed) {
+        const pending = pendingStarts.take(ctx.from.id, ctx.callbackQuery?.message?.message_id, ownerScope);
+        if (pending) {
+          await ctx.editMessageText('✅ Subscription verification passed!').catch(() => {});
+          return handleStart(ctx, pending.payload);
+        }
         try { await ctx.editMessageText('✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — open your link again to receive your files! 🚀', HTML); } catch {}
       } else {
         const labels = formatMissingForceSubLines(result.missing, { showStatus: true });
@@ -1163,6 +1167,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   }
 
   async function renderAccountInfo(ctx, edit = false) {
+    if (ctx.callbackQuery?.message?.photo) edit = false;
     try {
       await upsertTelegramUser(pool, ctx.from);
       const scopeId = botOwnerScope !== null && botOwnerScope !== undefined ? Number(botOwnerScope) : null;
@@ -1272,6 +1277,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   }
 
   async function renderUserPaidFiles(ctx, edit = false) {
+    if (ctx.callbackQuery?.message?.photo) edit = false;
     try {
       await upsertTelegramUser(pool, ctx.from);
       if (!isAdmin(ctx.from?.id, config.adminIds)) {

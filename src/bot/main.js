@@ -1,3 +1,4 @@
+import { createPendingStarts, readStartPayload } from './pending-start.js';
 import { Telegraf } from 'telegraf';
 import { registerDatabaseCommands } from '../database/backup-commands.js';
 import { isAdmin } from './admin-guard.js';
@@ -54,6 +55,7 @@ export const MAIN_BOT_MENU_COMMANDS = Object.freeze([
 
 export function createMainBot(config, logger, pool) {
   const bot = new Telegraf(config.mainBotToken);
+  const pendingStarts = createPendingStarts();
   if (config.backupService) registerDatabaseCommands(bot, config, config.backupService);
   bot.use(async (ctx, next) => {
     if (ctx.chat?.type && ctx.chat.type !== 'private' && !ctx.chatJoinRequest && !isAdmin(ctx.from?.id, config.adminIds)) {
@@ -78,6 +80,12 @@ export function createMainBot(config, logger, pool) {
       || !ctx.from?.id
       || isOwnerCaller,
     );
+    const incoming = readStartPayload(ctx);
+    const prior = incoming !== null ? pendingStarts.get(ctx.from?.id) : null;
+    const continuation = incoming !== null ? {
+      payload: prior && (!incoming || incoming === prior.payload) ? prior.payload : incoming,
+      isNewUser: prior && (!incoming || incoming === prior.payload) ? prior.isNewUser : ctx.state?.isNewTelegramUser,
+    } : null;
     if (!skipForceSubGate) {
       try {
         const forceSub = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, null);
@@ -86,7 +94,8 @@ export function createMainBot(config, logger, pool) {
             await ctx.answerCbQuery('Please join the required channel(s) first.').catch(() => {});
           }
           const prompt = buildMainForceSubPrompt(forceSub.missing);
-          await ctx.reply(prompt.text, prompt.extra);
+          const sent = await ctx.reply(prompt.text, prompt.extra);
+          if (continuation) pendingStarts.remember(ctx.from.id, { ...continuation, messageId: sent?.message_id });
           return;
         }
       } catch (error) {
@@ -94,6 +103,12 @@ export function createMainBot(config, logger, pool) {
         await ctx.reply('Subscription verification temporarily unavailable. Please retry.').catch(()=>{});
         return;
       }
+    }
+    if (continuation) {
+      pendingStarts.clear(ctx.from.id);
+      ctx.state ??= {};
+      ctx.state.resumeStartPayload = continuation.payload;
+      ctx.state.isNewTelegramUser = continuation.isNewUser;
     }
     return next();
   });
@@ -103,6 +118,11 @@ export function createMainBot(config, logger, pool) {
       await ctx.answerCbQuery('Checking subscriptions… 🔍').catch(() => {});
       const result = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, null);
       if (result.passed) {
+        const pending = pendingStarts.take(ctx.from.id, ctx.callbackQuery?.message?.message_id);
+        if (pending) {
+          await ctx.editMessageText('✅ Subscription verification passed!').catch(() => {});
+          return controlCenter.resumeStart(ctx, pending.payload, pending.isNewUser);
+        }
         const msg = '✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — tap below to open FileStore! 🚀';
         const extra = {
           parse_mode: 'HTML',

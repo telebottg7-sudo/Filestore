@@ -110,6 +110,7 @@ test('Delivery Bot /start renders custom text, optional uploaded/URL image, long
         botRecord.start_image_url = params[2];
         botRecord.start_image_data = params[3];
         botRecord.start_image_mime = params[4];
+        botRecord.start_buttons = JSON.parse(params[5]);
         botRecord.start_updated_at = new Date();
         return { rows: [{ ...botRecord }], rowCount: 1 };
       }
@@ -327,11 +328,12 @@ test('Web Panel API enforces ownership, validates custom start images, and updat
         const id = Number(params[0]);
         const bot = bots.find((b) => b.id === id);
         if (!bot) return { rows: [], rowCount: 0 };
-        if (n.includes('owner_telegram_id = $6') && Number(params[5]) !== bot.owner_telegram_id) return { rows: [], rowCount: 0 };
+        if (n.includes('owner_telegram_id = $7') && Number(params[6]) !== bot.owner_telegram_id) return { rows: [], rowCount: 0 };
         bot.start_message = params[1];
         bot.start_image_url = params[2];
         bot.start_image_data = params[3];
         bot.start_image_mime = params[4];
+        bot.start_buttons = JSON.parse(params[5]);
         bot.start_updated_at = new Date().toISOString();
         return { rows: [{ ...bot }], rowCount: 1 };
       }
