@@ -432,15 +432,10 @@ function switchView(view, fromHistory=false) {
 
 const BRAND_LOGO_SVG = `
   <svg class="brand-logo-svg" viewBox="0 0 40 40" aria-hidden="true">
-    <defs>
-      <linearGradient id="fsDiscA" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="#4bf5e2"/>
-        <stop offset="100%" stop-color="#0ea5e9"/>
-      </linearGradient>
-    </defs>
-    <ellipse cx="20" cy="11" rx="14" ry="5.2" fill="url(#fsDiscA)" opacity="0.96"/>
-    <path d="M6 15.5c0 2.9 6.3 5.2 14 5.2s14-2.3 14-5.2v4.6c0 2.9-6.3 5.2-14 5.2s-14-2.3-14-5.2v-4.6z" fill="#1dd8c9" opacity="0.88"/>
-    <path d="M6 24.5c0 2.9 6.3 5.2 14 5.2s14-2.3 14-5.2v4.6c0 2.9-6.3 5.2-14 5.2s-14-2.3-14-5.2v-4.6z" fill="#0ea5e9" opacity="0.82"/>
+    
+    <ellipse cx="20" cy="11" rx="14" ry="5.2" fill="currentColor" opacity="0.96"/>
+    <path d="M6 15.5c0 2.9 6.3 5.2 14 5.2s14-2.3 14-5.2v4.6c0 2.9-6.3 5.2-14 5.2s-14-2.3-14-5.2v-4.6z" fill="currentColor" opacity="0.78"/>
+    <path d="M6 24.5c0 2.9 6.3 5.2 14 5.2s14-2.3 14-5.2v4.6c0 2.9-6.3 5.2-14 5.2s-14-2.3-14-5.2v-4.6z" fill="currentColor" opacity="0.55"/>
   </svg>
 `;
 
@@ -563,34 +558,10 @@ function renderTokenGate() {
       </header>
       <main class="gate-main">
         <div class="gate-grid">
-          <section class="gate-intro">
-            <h1>FileStore Control Panel</h1>
-            <p class="gate-lead">Manage delivery bots, channels, links, shorteners, plans &amp; payouts.</p>
-            <div class="step-list">
-              <div class="step-item">
-                <span class="step-num">01.</span>
-                <div>
-                  <div class="step-title">Send <span class="mono">/token</span> in ${botHandle}</div>
-                </div>
-              </div>
-              <div class="step-item">
-                <span class="step-num">02.</span>
-                <div>
-                  <div class="step-title">Paste your <span class="mono">fs_…</span> token to sign in</div>
-                </div>
-              </div>
-              <div class="step-item">
-                <span class="step-num">03.</span>
-                <div>
-                  <div class="step-title">Rotate or lock access anytime</div>
-                </div>
-              </div>
-            </div>
-          </section>
-
           <section class="gate-panel">
-            <h2>Unlock Panel</h2>
-            <p class="gate-panel-sub">Paste the <span class="mono">fs_…</span> token from ${botHandle}.</p>
+            <div class="gate-lock-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/></svg></div>
+            <h1>Sign in to FileStore</h1>
+            <p class="gate-panel-sub">Enter your access token to open your workspace.</p>
             <form id="token-auth-form" class="gate-form">
               <div class="field">
                 <label class="field-label" for="token-input">Access Token</label>
@@ -611,7 +582,7 @@ function renderTokenGate() {
               ${state.error ? `<div class="inline-error">${esc(state.error)}</div>` : ''}
               <button type="submit" class="btn btn-primary" id="btn-unlock">Unlock Panel</button>
             </form>
-            <div class="gate-footnote">Kept in session memory only — reloading locks the panel.</div>
+            <div class="gate-help"><strong>Need an access token?</strong><p>Send <span class="mono">/token</span> in ${botHandle}.</p>${botLink ? `<a class="btn" href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Get token in Telegram ↗</a>` : ''}</div><div class="gate-footnote">Your token stays in session memory. Reloading locks the panel.</div>
           </section>
         </div>
       </main>
@@ -728,11 +699,11 @@ function renderOverviewChart(overviewStats = {}, metric='opens') {
         <path d="${areaPath}" fill="url(#fsAreaFill)"/>
         <path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>
         ${peak.val > 0 ? `
-          <line x1="${peak.x.toFixed(1)}" y1="${peak.y.toFixed(1)}" x2="${peak.x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="#22e3cb" stroke-opacity="0.35" stroke-dasharray="3 3"/>
+          <line x1="${peak.x.toFixed(1)}" y1="${peak.y.toFixed(1)}" x2="${peak.x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="var(--accent)" stroke-opacity="0.35" stroke-dasharray="3 3"/>
           <g transform="translate(${tipX.toFixed(1)}, ${(tipY - 14).toFixed(1)})">
-            <rect x="-34" y="-12" width="68" height="24" rx="7" fill="#0d1b2f" stroke="rgba(34,227,203,0.45)"/>
-            <text x="0" y="0" text-anchor="middle" fill="#f1f6ff" font-size="10" font-weight="700">${esc(chartValue(peak.val))}${earnings?'':' opens'}</text>
-            <text x="0" y="9" text-anchor="middle" fill="#7c93b2" font-size="8.5">${esc(peak.label)}</text>
+            <rect x="-34" y="-12" width="68" height="24" rx="7" fill="var(--bg-surface-elevated)" stroke="var(--border-accent)"/>
+            <text x="0" y="0" text-anchor="middle" fill="var(--text-primary)" font-size="10" font-weight="700">${esc(chartValue(peak.val))}${earnings?'':' opens'}</text>
+            <text x="0" y="9" text-anchor="middle" fill="var(--text-muted)" font-size="8.5">${esc(peak.label)}</text>
           </g>
         ` : ''}
         ${coords.map((pt, idx) => (
@@ -856,7 +827,7 @@ function renderCreatorStudio(d) {
     return `<div class="v2-creator-activity"><span class="v2-metric-icon">${NAV_ICONS[icon]}</span><div class="v2-activity-copy"><strong>${esc(item.title)}</strong><small>${esc(item.detail||'')}</small></div><div class="v2-activity-end">${amountText?`<strong class="${color}">${esc(amountText)}</strong>`:''}<small>${esc(formatRelativeTime(item.createdAt))}</small></div></div>`;
   }
   return `
-  <div class="v2-page-head v2-creator-head"><div><div class="v2-eyebrow">Creator Studio</div><h1>Welcome back, ${esc(name)}</h1><p>${telegram?`<a href="${esc(telegram)}" target="_blank" rel="noopener noreferrer">@${esc(botName)} ↗</a>`:'Manage your delivery bots'} · Your creator workspace</p></div><div class="page-actions">${createUrl?`<a class="btn btn-primary" href="${esc(createUrl)}" target="_blank" rel="noopener noreferrer">${NAV_ICONS.links} Create link in Telegram ↗</a>`:'<button class="btn btn-primary" data-nav="setup">Set up a bot</button>'}</div></div>
+  <div class="v2-page-head v2-creator-head"><div><div class="v2-eyebrow">Creator Studio</div><h1>Welcome back, ${esc(name)}</h1><p>${telegram?`<a href="${esc(telegram)}" target="_blank" rel="noopener noreferrer">@${esc(botName)} ↗</a>`:'Manage your delivery bots'}</p></div><div class="page-actions">${createUrl?`<a class="btn btn-primary" href="${esc(createUrl)}" target="_blank" rel="noopener noreferrer">${NAV_ICONS.links} Create link in Telegram ↗</a>`:'<button class="btn btn-primary" data-nav="setup">Set up a bot</button>'}</div></div>
   <section class="v2-creator-wallet-grid">
     <div class="v2-creator-balance"><div class="v2-balance-top"><span>${NAV_ICONS.wallet} Available balance</span><span class="v2-currency">INR</span></div>
     <strong class="v2-balance-amount">${esc(formatInrHero(available))}</strong><div class="v2-balance-bottom"><span class="${canWithdraw?'status-ok':'status-warn'}">${esc(readiness)}</span><button class="btn btn-primary" data-nav="wallet">${canWithdraw?'Withdraw':'Wallet & payout'}</button></div>
@@ -966,7 +937,7 @@ function renderSetupBots() {
         </div>
       ` : `
         <div class="table-wrap">
-          <table class="data-table">
+          <table class="data-table premium-records bot-records">
             <thead>
               <tr>
                 <th>Bot</th>
@@ -1003,9 +974,10 @@ function renderSetupBots() {
                     <td data-label="Last Health" class="num">${esc(formatDateTime(b.lastHealthAt))}</td>
                     <td data-label="Actions" class="col-right">
                       <div class="row-actions">
-                        <button type="button" class="btn btn-sm" data-cbot-start="${b.id}" data-cbot-name="${esc(b.username)}">Start Msg</button>
-                        ${!isOwner ? `<button type="button" class="btn btn-sm" data-cbot-timer="${b.id}">Auto-Delete</button>` : ''}
                         <button type="button" class="btn btn-sm" data-cbot-test="${b.id}">Test</button>
+                        ${!isOwner ? `<button type="button" class="btn btn-sm" data-cbot-timer="${b.id}">Auto-Delete</button>` : ''}
+                        <details class="record-options"><summary class="btn btn-sm">Manage <span aria-hidden="true">⌄</span></summary><div class="record-options-body">
+                        <button type="button" class="btn btn-sm" data-cbot-start="${b.id}" data-cbot-name="${esc(b.username)}">Start Msg</button>
                         <button type="button" class="btn btn-sm btn-primary" data-cbot-replace="${b.id}" data-cbot-name="${esc(b.username)}">Change Bot</button>
                         ${b.runtimeStatus === 'paused' || !b.isEnabled
                           ? `<button type="button" class="btn btn-sm" data-cbot-action="${b.id}:resume">Resume</button>`
@@ -1014,6 +986,7 @@ function renderSetupBots() {
                         ${b.role !== 'primary' && b.isEnabled ? `<button type="button" class="btn btn-sm" data-cbot-action="${b.id}:set_primary">Primary</button>` : ''}
                         <button type="button" class="btn btn-sm" data-cbot-prio="${b.id}" data-cbot-cur-prio="${Number(b.priority)}">Priority</button>
                         <button type="button" class="btn btn-sm btn-danger" data-cbot-del="${b.id}" data-cbot-name="${esc(b.username)}">Remove</button>
+                        </div></details>
                       </div>
                     </td>
                   </tr>
@@ -1033,28 +1006,24 @@ function renderSetupBots() {
         <div class="setup-checklist">
           <button type="button" class="setup-step-card" data-nav="channels">
             <div>
-              <div class="setup-step-num">01 · CHANNELS</div>
               <div class="setup-step-title">Storage &amp; Force-Sub</div>
             </div>
             <span class="${d?.hasOwnStorage ? 'status-ok' : 'status-warn'}">${d?.hasOwnStorage ? 'Ready' : 'Setup →'}</span>
           </button>
           <button type="button" class="setup-step-card" data-nav="shorteners">
             <div>
-              <div class="setup-step-num">02 · SHORTENERS</div>
               <div class="setup-step-title">Shorteners &amp; Test</div>
             </div>
             <span class="status-muted">Open →</span>
           </button>
           <button type="button" class="setup-step-card" data-nav="plans">
             <div>
-              <div class="setup-step-num">03 · PLANS</div>
               <div class="setup-step-title">INR &amp; Stars VIP</div>
             </div>
             <span class="status-muted">Open →</span>
           </button>
           <button type="button" class="setup-step-card" data-nav="broadcasts">
             <div>
-              <div class="setup-step-num">04 · BROADCAST</div>
               <div class="setup-step-title">Message Bot Users</div>
             </div>
             <span class="status-muted">Open →</span>
@@ -1247,7 +1216,7 @@ function renderLinks() {
           </div>
         ` : `
           <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table premium-records link-records">
               <thead>
                 <tr>
                   <th>File &amp; Code</th>
@@ -1298,7 +1267,7 @@ function renderLinks() {
           </div>
         ` : `
           <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table premium-records link-records">
               <thead>
                 <tr>
                   <th>Title &amp; Code</th>
@@ -1328,8 +1297,8 @@ function renderLinks() {
                       <div class="row-actions">
                         ${item.url ? `<button class="btn btn-sm" data-copy-url="${esc(item.url)}">Copy URL</button>` : ''}
                         ${item.kind === 'share' ? `<button class="btn btn-sm" data-rename-link="${item.id}" data-link-title="${esc(item.title)}">Edit</button>` : `<button class="btn btn-sm" data-edit-paid-link="${item.kind}:${item.id}:${item.priceMinor}:${esc(item.currency)}:${esc(item.title)}">Edit</button>`}
-                        <button class="btn btn-sm" data-toggle-link="${item.kind}:${item.id}:${item.isEnabled ? '0' : '1'}">${item.isEnabled ? 'Pause' : 'Enable'}</button>
-                        <button class="btn btn-sm btn-danger" data-delete-link="${item.kind}:${item.id}">Delete</button>
+                        <details class="record-options"><summary class="btn btn-sm">More <span aria-hidden="true">⌄</span></summary><div class="record-options-body"><button class="btn btn-sm" data-toggle-link="${item.kind}:${item.id}:${item.isEnabled ? '0' : '1'}">${item.isEnabled ? 'Pause' : 'Enable'}</button>
+                        <button class="btn btn-sm btn-danger" data-delete-link="${item.kind}:${item.id}">Delete</button></div></details>
                       </div>
                     </td>
                   </tr>
@@ -1643,9 +1612,9 @@ function renderWallet() {
       </div>
     </div>
 
-    <div class="kpi-grid">
+    <div class="kpi-grid premium-wallet">
       <div class="kpi-cell">
-        <div class="kpi-label">Available</div>
+        <div class="kpi-label">Available balance</div>
         <div class="kpi-value">${esc(formatMoney(w.availableMinor, 'INR'))}</div>
       </div>
       <div class="kpi-cell">
@@ -1676,9 +1645,9 @@ function renderWallet() {
           ${refShareUrl ? `<button type="button" class="btn btn-sm btn-primary" data-copy-url="${esc(refShareUrl)}">Copy Link</button>` : ''}
         </div>
         <div class="surface-body">
-          <div class="kv-list">
+          <div class="referral-milestone"><div><strong>Next reward</strong><span>${Number(ref.milestoneProgress || 0)} / ${Number(ref.settings?.referralsPerReward || 1)} successful referrals</span></div><progress aria-label="Next referral reward progress" value="${Math.max(0, Math.min(Number(ref.settings?.referralsPerReward || 1), Number(ref.milestoneProgress || 0)))}" max="${Math.max(1, Number(ref.settings?.referralsPerReward || 1))}"></progress></div>
+          <div class="kv-list referral-details">
             <div class="kv-row"><span class="kv-key">Referrals</span><span class="kv-val mono">${Number(ref.totalReferrals || 0).toLocaleString()}</span></div>
-            <div class="kv-row"><span class="kv-key">Next reward progress</span><span class="kv-val mono">${Number(ref.milestoneProgress || 0)} / ${Number(ref.settings?.referralsPerReward || 1)}</span></div>
             <div class="kv-row"><span class="kv-key">Referral Earnings</span><span class="kv-val mono">${esc(formatInrHero(ref.totalEarnedMinor || 0))}</span></div>
             <div class="kv-row"><span class="kv-key">Unique Token</span><span class="kv-val mono">${esc(ref.token || '—')}</span></div>
             ${refShareUrl ? `<div class="kv-row"><span class="kv-key">Invite Link</span><span class="kv-val mono">${esc(refShareUrl)}</span></div>` : ''}
@@ -2916,7 +2885,7 @@ function renderWorkspace() {
             ${HEADER_ICONS.logout}
             <span>Lock / Logout</span>
           </button>
-          <div class="sidebar-copyright">FileStore Control Panel</div>
+          
         </div>
       </aside>
 
