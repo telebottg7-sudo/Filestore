@@ -1,7 +1,68 @@
-export async function getAutoDeleteMinutes(pool) {
-  const result = await pool.query("SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes'");
-  const minutes = Number(result.rows[0]?.setting_value ?? 0);
-  return Number.isInteger(minutes) && minutes >= 0 ? minutes : 0;
+// Telegram deleteMessage permits deletion for less than 48 hours.
+// Leave an hour for polling, outages and retry backoff.
+export const MAX_CREATOR_AUTO_DELETE_MINUTES = 2820;
+
+function validGlobalMinutes(raw) {
+  const minutes = Number(raw ?? 0);
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 10080 ? minutes : 0;
+}
+
+export function validateCreatorAutoDeleteMinutes(minutes) {
+  if (minutes === null) return null; // inherit global policy
+  if (!Number.isSafeInteger(minutes) || minutes < 0 || minutes > MAX_CREATOR_AUTO_DELETE_MINUTES) {
+    throw Object.assign(new Error('Timer must be null (inherit) or an integer from 0 to 2820 minutes.'), { statusCode: 400 });
+  }
+  return minutes;
+}
+
+export async function getAutoDeleteMinutes(pool, deliveryBotId = null) {
+  const result = deliveryBotId === null
+    ? await pool.query("SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes'")
+    : await pool.query(
+        `SELECT COALESCE(
+          (SELECT auto_delete_minutes::text FROM delivery_bots WHERE id = $1 AND owner_telegram_id IS NOT NULL),
+          (SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes')
+        ) AS setting_value`, [deliveryBotId],
+      );
+  return validGlobalMinutes(result.rows[0]?.setting_value);
+}
+
+function creatorScope(botId, ownerId) {
+  if (!Number.isSafeInteger(Number(botId)) || Number(botId) <= 0 ||
+      !Number.isSafeInteger(Number(ownerId)) || Number(ownerId) <= 0) {
+    throw Object.assign(new Error('Invalid creator or delivery bot.'), { statusCode: 400 });
+  }
+  return [Number(botId), Number(ownerId)];
+}
+
+function serializeBotTimer(row) {
+  if (!row) return null;
+  const override = row.auto_delete_minutes == null ? null : Number(row.auto_delete_minutes);
+  const globalMinutes = validGlobalMinutes(row.global_minutes);
+  return { botId: Number(row.id), username: row.username, minutes: override,
+    globalMinutes, effectiveMinutes: override ?? globalMinutes, inherited: override === null };
+}
+
+export async function getCreatorBotAutoDeleteConfig(pool, botId, ownerId) {
+  const params = creatorScope(botId, ownerId);
+  const result = await pool.query(
+    `SELECT id, username, auto_delete_minutes,
+      (SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes') AS global_minutes
+     FROM delivery_bots WHERE id = $1 AND owner_telegram_id = $2`, params,
+  );
+  return serializeBotTimer(result.rows[0]);
+}
+
+export async function setCreatorBotAutoDeleteMinutes(pool, botId, ownerId, minutes) {
+  const params = creatorScope(botId, ownerId);
+  const result = await pool.query(
+    `UPDATE delivery_bots SET auto_delete_minutes = $3, updated_at = NOW()
+     WHERE id = $1 AND owner_telegram_id = $2
+     RETURNING id, username, auto_delete_minutes,
+       (SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes') AS global_minutes`,
+    [...params, validateCreatorAutoDeleteMinutes(minutes)],
+  );
+  return serializeBotTimer(result.rows[0]);
 }
 
 export async function setAutoDeleteMinutes(pool, minutes, adminId) {

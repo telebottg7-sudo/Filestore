@@ -1,3 +1,4 @@
+import { getCreatorBotAutoDeleteConfig, setCreatorBotAutoDeleteMinutes, validateCreatorAutoDeleteMinutes } from '../../delivery/auto-delete-repository.js';
 // Creator/platform delivery-bot API routes.
 export async function handleDeliveryBotRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, config, sendJson, readJsonBody, MAX_START_IMAGE_BODY_BYTES, parsePositiveInt, serializeOwnerBotRow, listStorageChannels, getShareableBotUsername, getCreatorBotSlotQuota, getCreatorWalletSummary, loadFamPayConfig, loadStarsConfig, unlockSlotWithWallet, getBotSlotSettings, createFamPayCheckout, generateUpiQrDataUrl, verifyFamPaySession, getDeliveryBotStartConfig, saveDeliveryBotStartConfig, serializeStartConfig }) {
   const respond = (...args) => { sendJson(...args); return true; };
@@ -215,6 +216,24 @@ export async function handleDeliveryBotRoutes({ req, res, method, pathname, auth
         });
       }
   
+      const creatorTimerMatch = pathname.match(/^\/api\/panel\/bots\/(\d+)\/auto-delete$/);
+      if (creatorTimerMatch && ['GET','PUT'].includes(method)) {
+        if (ownerScope === null || auth.isOwner) return respond(res, 403, {error:'Platform bots use the global auto-delete policy.'});
+        const botId = Number(creatorTimerMatch[1]);
+        if (!Number.isSafeInteger(botId) || botId <= 0) return respond(res,400,{error:'Invalid bot ID.'});
+        let timer;
+        if (method === 'GET') timer = await getCreatorBotAutoDeleteConfig(pool,botId,ownerScope);
+        else {
+          const body = await readJsonBody(req);
+          let minutes;
+          try { minutes = validateCreatorAutoDeleteMinutes(body?.minutes); }
+          catch (error) { return respond(res,400,{error:error.message}); }
+          timer = await setCreatorBotAutoDeleteMinutes(pool,botId,ownerScope,minutes);
+        }
+        if (!timer) return respond(res,404,{error:'Delivery bot not found.'});
+        return respond(res,200,timer);
+      }
+
       const actorBotStartMatch = pathname.match(/^\/api\/panel\/bots\/(\d+)\/start-message$/);
       if (actorBotStartMatch) {
         const botId = Number(actorBotStartMatch[1]);

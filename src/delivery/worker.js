@@ -54,7 +54,7 @@ export function createDeliveryWorker(bot, pool, logger, identity, workerOptions 
       }
 
       try {
-        await finishDelivery(pool, claim, sent.message_id, identity);
+        await finishDelivery(pool, claim, sent.message_id, identity, workerOptions.deliveryBotId ?? null);
         logger.info({ jobId: claim.jobId, fileCode: source.file_code, recipient: claim.requesterTelegramId }, 'File delivered');
       } catch (error) {
         // Telegram accepted the copy but the database confirmation failed: never retry blindly.

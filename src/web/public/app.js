@@ -1004,6 +1004,7 @@ function renderSetupBots() {
                     <td data-label="Actions" class="col-right">
                       <div class="row-actions">
                         <button type="button" class="btn btn-sm" data-cbot-start="${b.id}" data-cbot-name="${esc(b.username)}">Start Msg</button>
+                        ${!isOwner ? `<button type="button" class="btn btn-sm" data-cbot-timer="${b.id}">Auto-Delete</button>` : ''}
                         <button type="button" class="btn btn-sm" data-cbot-test="${b.id}">Test</button>
                         <button type="button" class="btn btn-sm btn-primary" data-cbot-replace="${b.id}" data-cbot-name="${esc(b.username)}">Change Bot</button>
                         ${b.runtimeStatus === 'paused' || !b.isEnabled
@@ -3818,6 +3819,38 @@ function bindWorkspaceEvents() {
       });
 
       syncUi();
+    });
+  });
+
+  appEl.querySelectorAll('[data-cbot-timer]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      try {
+        const url = `/api/panel/bots/${Number(el.dataset.cbotTimer)}/auto-delete`;
+        const cfg = await api(url);
+        openModal({
+          title: `Auto-Delete · @${cfg.username}`,
+          submitLabel: 'Save Timer',
+          bodyHtml: `
+            <div class="field"><label class="field-label">Current timer: ${cfg.effectiveMinutes ? Number(cfg.effectiveMinutes)+' min' : 'Off'} (${cfg.inherited ? 'platform default' : 'custom'})</label></div>
+            <div class="field">
+              <label class="field-label">Policy</label>
+              <select class="input" name="mode">
+                <option value="inherit" ${cfg.inherited?'selected':''}>Use platform default (${cfg.globalMinutes || 0} min)</option>
+                <option value="custom" ${!cfg.inherited && cfg.minutes>0?'selected':''}>Custom delay</option>
+                <option value="off" ${cfg.minutes===0?'selected':''}>Off</option>
+              </select>
+            </div>
+            <div class="field"><label class="field-label">Custom minutes (1–2820)</label>
+              <input class="input mono" name="minutes" type="number" min="1" max="2820" step="1" value="${cfg.minutes>0?Number(cfg.minutes):15}" required />
+              <div class="cell-sub">Only new deliveries from this bot are affected. Previously scheduled messages remain unchanged.</div>
+            </div>`,
+          onSubmit: async ({mode,minutes}) => {
+            await api(url,{method:'PUT',body:{minutes:mode==='inherit'?null:mode==='off'?0:Number(minutes)}});
+            toast('Bot auto-delete timer saved.');
+            await loadViewData('setup');
+          },
+        });
+      } catch (err) { toast(err.message,true); }
     });
   });
 
