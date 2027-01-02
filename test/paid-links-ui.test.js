@@ -572,7 +572,7 @@ test('Main Bot deletes normal share links, paid single links, and paid batch lin
     async query(sql, params = []) {
       if(sql.includes('payment_methods'))return pool.query(sql,params);
       if(sql.includes('SELECT id FROM share_links WHERE') && sql.includes('FOR UPDATE')) {
-        const row=shareLinks.get(Number(params[0])); return {rows:row?[row]:[],rowCount:row?1:0};
+        const row=sql.includes('id=$1') ? shareLinks.get(Number(params[0])) : [...shareLinks.values()].find(r=>r.link_code===params[0]); return {rows:row?[row]:[],rowCount:row?1:0};
       }
       if(sql.includes('SELECT file_id FROM share_link_items WHERE')) { const rows=shareLinks.get(Number(params[0]))?.items??[]; return {rows,rowCount:rows.length}; }
       if(sql.includes('DELETE FROM share_links WHERE')) {const row=shareLinks.get(Number(params[0])); shareLinks.delete(Number(params[0])); return {rows:row?[row]:[],rowCount:row?1:0};}
