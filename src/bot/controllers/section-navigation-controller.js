@@ -1,6 +1,22 @@
 // Section navigation callback controller.
 export function registerSectionNavigationActions(bot, context) {
-  const { safeAnswer, showBots, isOwnerAdmin, denyAdminOnly, showJobs, showForceSub, showShorteners, showPlans, showCreatorPlans, showPaymentsHub, showPaymentMethods, showFamPayConfig, showStarsConfig, showPaymentRecovery, showExpiredSessions, showPaidLinks, showPaidRequests, showBatchLinks, showBatchRequests, showAutoDelete, showAutoDeleteFailed, showGuide, showUserGuide } = context;
+  const { safeAnswer, showOwnerCategory, showOwnerBackup, triggerOwnerBackupSend, showBots, isOwnerAdmin, denyAdminOnly, showJobs, showForceSub, showShorteners, showPlans, showCreatorPlans, showPaymentsHub, showPlatformFees, showPaymentMethods, showFamPayConfig, showStarsConfig, showPaymentRecovery, showExpiredSessions, showPaidLinks, showPaidRequests, showBatchLinks, showBatchRequests, showAutoDelete, showAutoDeleteFailed, showGuide, showUserGuide } = context;
+  bot.action(/^cc:cat:(stats|links|infra|access|money|tools)$/, async (ctx) => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    await safeAnswer(ctx);
+    await showOwnerCategory(ctx, ctx.match[1], true);
+  });
+  bot.action('cc:owner_backup', async (ctx) => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    await safeAnswer(ctx);
+    await showOwnerBackup(ctx, true);
+  });
+  bot.action(/^cc:owner_backup_dl:(both|guide)$/, async (ctx) => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const mode = ctx.match[1];
+    await safeAnswer(ctx, mode === 'guide' ? 'Generating guide...' : 'Generating full DB backup...');
+    await triggerOwnerBackupSend(ctx, mode);
+  });
   bot.action('cc:bots', async (ctx) => { await safeAnswer(ctx); await showBots(ctx, true); });
   bot.action('cc:jobs', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showJobs(ctx, true); });
   bot.action('cc:fsub', async (ctx) => { await safeAnswer(ctx); await showForceSub(ctx, true); });
@@ -8,6 +24,7 @@ export function registerSectionNavigationActions(bot, context) {
   bot.action('cc:plans', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showPlans(ctx, true); });
   bot.action('cc:cplans', async (ctx) => { await safeAnswer(ctx); await showCreatorPlans(ctx, true); });
   bot.action('cc:payments', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showPaymentsHub(ctx, true); });
+  bot.action('cc:fees', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showPlatformFees(ctx, true); });
   bot.action('cc:pay_methods', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showPaymentMethods(ctx, true); });
   bot.action('cc:fampay_cfg', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showFamPayConfig(ctx, true); });
   bot.action('cc:stars_cfg', async (ctx) => { if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx); await safeAnswer(ctx); await showStarsConfig(ctx, true); });

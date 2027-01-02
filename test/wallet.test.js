@@ -483,3 +483,239 @@ test('wallet UI supports /me, UPI input, withdrawal submission, and restricts /w
   assert.equal(sentNotifications[0].chatId, 1);
   assert.match(sentNotifications[0].text, /New Withdrawal Request #1/);
 });
+
+test('withdrawal enforces amount <= available balance and generates prefilled UPI QR across bot, notifications, and Web Panel', async () => {
+  const { buildWithdrawalUpiUri, generateWithdrawalQrBuffer, generateWithdrawalQrDataUrl } = await import('../src/wallet/upi-qr.js');
+  const { notifyAdminsWithdrawalRequest } = await import('../src/wallet/notifications.js');
+  const { issueOrRegenerateAccessToken } = await import('../src/web/token-repository.js');
+  const { startHttpServer } = await import('../src/server.js');
+
+  const db = createWalletMockDb();
+  const client = await db.pool.connect();
+  const creatorId = 7101;
+  const otherCreatorId = 7102;
+  const adminId = 1;
+  await creditCreatorSale(client, { creatorId, currency: 'INR', amountMinor: 15000, paymentTransactionId: 801, referenceCode: 'SALE801' });
+
+  // 1. Over-balance rejected, exact-balance accepted
+  await assert.rejects(
+    () => requestWithdrawal(db.pool, { userId: creatorId, amountMinor: 15001, upiId: 'creator7101@fam' }),
+    /Insufficient balance/i,
+  );
+  const wdExact = await requestWithdrawal(db.pool, { userId: creatorId, amountMinor: 5000, upiId: 'creator7101@fam' });
+  assert.equal(wdExact.withdrawal.amount_minor, 5000);
+  assert.equal(wdExact.availableAfterMinor, 10000);
+
+  // 2. QR helpers prefill creator UPI ID & exact amount
+  const uri = buildWithdrawalUpiUri(wdExact.withdrawal, { firstName: 'Alice' });
+  assert.match(uri, /^upi:\/\/pay\?pa=creator7101%40fam|^upi:\/\/pay\?pa=creator7101@fam/);
+  assert.match(uri, /[?&]am=50\.00(?:&|$)/);
+  assert.match(uri, /[?&]cu=INR(?:&|$)/);
+  const { qrBuffer } = await generateWithdrawalQrBuffer(wdExact.withdrawal, { firstName: 'Alice' });
+  assert.ok(Buffer.isBuffer(qrBuffer) && qrBuffer.length > 100);
+  const { qrDataUrl } = await generateWithdrawalQrDataUrl(wdExact.withdrawal, { firstName: 'Alice' });
+  assert.match(qrDataUrl, /^data:image\/png;base64,/);
+
+  // 3. notifyAdminsWithdrawalRequest sends QR photo to owner when sendPhoto is supported
+  const adminPhotos = [];
+  await notifyAdminsWithdrawalRequest(
+    {
+      sendPhoto: async (chatId, file, extra) => { adminPhotos.push({ chatId, file, extra }); },
+      sendMessage: async () => { throw new Error('should not fall back when sendPhoto succeeds'); },
+    },
+    [adminId],
+    wdExact.withdrawal,
+    { username: 'alice', first_name: 'Alice' },
+  );
+  assert.equal(adminPhotos.length, 1);
+  assert.equal(adminPhotos[0].chatId, adminId);
+  assert.ok(Buffer.isBuffer(adminPhotos[0].file.source));
+  assert.match(adminPhotos[0].extra.caption, /50\.00 INR/);
+  assert.match(adminPhotos[0].extra.caption, /creator7101@fam/);
+
+  // 4. Bot wallet UI custom amount validates <= available and sends QR on confirm + QR callbacks enforce RBAC
+  const bot = createFakeBot();
+  const ui = registerWalletUi(bot, { adminIds: [adminId] }, { warn() {}, error() {} }, db.pool);
+  const cusAction = findAction(bot, 'cc:me_wd_cus');
+  let viewText = '';
+  await cusAction.handler({
+    from: { id: creatorId },
+    answerCbQuery: async () => {},
+    editMessageText: async (text) => { viewText = text; },
+  });
+  assert.match(viewText, /100\.00 INR/);
+
+  const customReplies = [];
+  // Trying to withdraw ₹100.01 when ₹100.00 available fails
+  await ui.handleTextMessage({
+    from: { id: creatorId },
+    message: { text: '100.01' },
+    reply: async (t) => { customReplies.push(t); },
+  });
+  assert.match(customReplies.at(-1), /Insufficient balance/i);
+
+  // Exact remaining ₹100.00 succeeds to confirmation
+  await ui.handleTextMessage({
+    from: { id: creatorId },
+    message: { text: '100' },
+    reply: async (t) => { customReplies.push(t); },
+  });
+  assert.match(customReplies.at(-1), /Confirm Withdrawal Request/);
+
+  // Confirming sends QR photo to creator and admin
+  const creatorPhotos = [];
+  const adminPhotosFromBot = [];
+  const confirm100 = findAction(bot, 'cc:me_wd_ok:10000');
+  await confirm100.handler({
+    from: { id: creatorId, first_name: 'Alice' },
+    match: confirm100.match,
+    telegram: {
+      sendPhoto: async (chatId, file, extra) => { adminPhotosFromBot.push({ chatId, file, extra }); },
+      sendMessage: async () => {},
+    },
+    answerCbQuery: async () => {},
+    editMessageText: async (t) => { viewText = t; },
+    replyWithPhoto: async (file, extra) => { creatorPhotos.push({ file, extra }); },
+  });
+  assert.match(viewText, /Withdrawal Request #2 Submitted/);
+  assert.equal(creatorPhotos.length, 1);
+  assert.match(creatorPhotos[0].extra.caption, /100\.00 INR/);
+  assert.equal(adminPhotosFromBot.length, 1);
+  assert.match(adminPhotosFromBot[0].extra.caption, /100\.00 INR/);
+
+  // Creator QR callback rejects other creators; allows owning creator
+  const meQrDenied = [];
+  const meQrAction = findAction(bot, 'cc:me_wd_qr:2');
+  await meQrAction.handler({
+    from: { id: otherCreatorId },
+    match: meQrAction.match,
+    answerCbQuery: async (t) => { meQrDenied.push(t); },
+  });
+  assert.match(meQrDenied[0], /not found/i);
+
+  // Owner QR callback rejects non-owner; allows owner
+  const ownerQrDenied = [];
+  const ownerQrAction = findAction(bot, 'cc:wd_qr:2');
+  await ownerQrAction.handler({
+    from: { id: creatorId },
+    match: ownerQrAction.match,
+    answerCbQuery: async (t) => { ownerQrDenied.push(t); },
+  });
+  assert.match(ownerQrDenied[0], /owner\/admin/i);
+
+  const ownerQrPhotos = [];
+  await ownerQrAction.handler({
+    from: { id: adminId },
+    match: ownerQrAction.match,
+    answerCbQuery: async () => {},
+    replyWithPhoto: async (file, extra) => { ownerQrPhotos.push({ file, extra }); },
+  });
+  assert.equal(ownerQrPhotos.length, 1);
+  assert.match(ownerQrPhotos[0].extra.caption, /100\.00 INR/);
+
+  // 5. Web Panel withdrawal + QR API endpoints with RBAC & over-balance guard
+  // Credit creator 100.00 again so we can test Web Panel API
+  await creditCreatorSale(client, { creatorId, currency: 'INR', amountMinor: 10000, paymentTransactionId: 802, referenceCode: 'SALE802' });
+  const tokens = new Map();
+  const baseQuery = db.pool.query;
+  const webPool = {
+    connect: db.pool.connect,
+    async query(sql, params = []) {
+      const n = String(sql).replace(/\s+/g, ' ').trim();
+      if (n.includes('INSERT INTO web_access_tokens')) {
+        const uid = Number(params[0]);
+        const nowIso = new Date().toISOString();
+        tokens.set(params[1], {
+          telegram_user_id: uid,
+          token_hash: params[1],
+          token_prefix: params[2],
+          username: 'u_' + uid,
+          first_name: 'Alice',
+          created_at: nowIso,
+          rotated_at: nowIso,
+          last_used_at: null,
+        });
+        return { rows: [{ telegram_user_id: uid, token_prefix: params[2], created_at: nowIso, rotated_at: nowIso, last_used_at: null, is_new: true }], rowCount: 1 };
+      }
+      if (n.includes('FROM web_access_tokens t') && n.includes('t.token_hash = $1')) {
+        const row = tokens.get(params[0]);
+        return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+      }
+      return baseQuery(sql, params);
+    },
+  };
+
+  const { token: ownerToken } = await issueOrRegenerateAccessToken(webPool, adminId);
+  const { token: creatorToken } = await issueOrRegenerateAccessToken(webPool, creatorId);
+  const { token: otherToken } = await issueOrRegenerateAccessToken(webPool, otherCreatorId);
+
+  const server = await startHttpServer(
+    {
+      port: 0,
+      nodeEnv: 'test',
+      database: 'connected',
+      telegram: 'connected',
+      delivery: 'connected',
+      botUsername: 'Filestore_advbot',
+      pool: webPool,
+      config: { adminIds: [adminId] },
+    },
+    { info() {}, warn() {}, error() {}, debug() {} },
+  );
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // Rejects withdrawal > available balance
+    const overRes = await fetch(`${baseUrl}/api/panel/wallet/withdraw`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: '150.00', upiId: 'creator7101@fam' }),
+    });
+    assert.equal(overRes.status, 400);
+    const overJson = await overRes.json();
+    assert.match(overJson.error, /Insufficient balance/i);
+
+    // Accepts withdrawal <= balance and returns prefilled UPI QR
+    const okRes = await fetch(`${baseUrl}/api/panel/wallet/withdraw`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: '75.50', upiId: 'creator7101@fam' }),
+    });
+    assert.equal(okRes.status, 201);
+    const okJson = await okRes.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.withdrawal.amount_minor, 7550);
+    assert.equal(okJson.availableAfterMinor, 2450);
+    assert.match(okJson.upiUri, /[?&]am=75\.50(?:&|$)/);
+    assert.match(okJson.qrDataUrl, /^data:image\/png;base64,/);
+
+    // Creator QR endpoint enforces ownership
+    const otherQrRes = await fetch(`${baseUrl}/api/panel/wallet/withdrawals/${okJson.withdrawal.id}/qr`, {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    assert.equal(otherQrRes.status, 404);
+
+    const myQrRes = await fetch(`${baseUrl}/api/panel/wallet/withdrawals/${okJson.withdrawal.id}/qr`, {
+      headers: { Authorization: `Bearer ${creatorToken}` },
+    });
+    assert.equal(myQrRes.status, 200);
+    const myQrJson = await myQrRes.json();
+    assert.match(myQrJson.upiUri, /[?&]am=75\.50(?:&|$)/);
+
+    // Owner QR endpoint enforces owner RBAC and returns Pay QR
+    const ownerForbidden = await fetch(`${baseUrl}/api/panel/owner/withdrawals/${okJson.withdrawal.id}/qr`, {
+      headers: { Authorization: `Bearer ${creatorToken}` },
+    });
+    assert.equal(ownerForbidden.status, 403);
+
+    const ownerQrRes = await fetch(`${baseUrl}/api/panel/owner/withdrawals/${okJson.withdrawal.id}/qr`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(ownerQrRes.status, 200);
+    const ownerQrJson = await ownerQrRes.json();
+    assert.equal(ownerQrJson.upiId, 'creator7101@fam');
+    assert.match(ownerQrJson.qrDataUrl, /^data:image\/png;base64,/);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

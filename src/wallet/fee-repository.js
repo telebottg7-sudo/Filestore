@@ -66,9 +66,20 @@ export function computePlatformFee(grossMinor, feeBps) {
 }
 
 function shapeSettings(raw) {
-  const enabled = raw?.enabled === undefined ? true : Boolean(raw.enabled);
-  const paidLinkFeeBps = normalizeBps(raw?.paidLinkFeeBps);
-  const premiumFeeBps = normalizeBps(raw?.premiumFeeBps);
+  let parsed = raw;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  }
+  const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  const enabled = obj.enabled === undefined
+    ? true
+    : (typeof obj.enabled === 'string' ? obj.enabled.toLowerCase() === 'true' : Boolean(obj.enabled));
+  const paidLinkFeeBps = normalizeBps(obj.paidLinkFeeBps);
+  const premiumFeeBps = normalizeBps(obj.premiumFeeBps);
   return {
     enabled,
     paidLinkFeeBps,

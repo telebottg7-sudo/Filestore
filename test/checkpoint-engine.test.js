@@ -102,7 +102,7 @@ test('active checkpoint grants access until expiry', async () => {
 test('expired checkpoint advances to the next provider in priority order', async () => {
   const pool = {
     query: async (sql) => {
-      if (sql.includes('FROM shortener_providers')) return { rowCount: 2, rows: [{ id: 4, name: 'A', verification_mode: 'provider_api' }, { id: 5, name: 'B', verification_mode: 'unverified' }] };
+      if (sql.includes('FROM shortener_providers')) return { rowCount: 2, rows: [{ id: 4, name: 'A', verification_mode: 'provider_api' }, { id: 5, name: 'B', verification_mode: 'provider_api' }] };
       if (sql.includes('FROM user_checkpoint_state')) return { rowCount: 1, rows: [{ last_provider_id: 4, checkpoint_expires_at: new Date(Date.now() - 60_000) }] };
       throw new Error('Unexpected query');
     },
@@ -234,8 +234,12 @@ test('createCheckpointChallenge decrypts API key, persists session hash, and cal
     response_url_path: 'shortenedUrl',
     response_format: 'json',
     checkpoint_minutes: 1440,
-    verification_mode: 'unverified',
+    verification_mode: 'provider_api',
   };
+  await assert.rejects(
+    createCheckpointChallenge(pool, { tokenEncryptionKey }, 555, { ...provider, verification_mode: 'unverified' }, '@FileDeliveryBot'),
+    /verification disabled/,
+  );
   const fakeFetch = async (url) => {
     const req = new URL(url);
     assert.equal(req.searchParams.get('api'), 'live_api_key_777');

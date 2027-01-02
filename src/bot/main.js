@@ -20,6 +20,30 @@ import { registerPaidBatchAdminCommands } from '../paid-files/batch-admin-comman
 import { registerAutoDeleteCommands } from '../delivery/auto-delete-admin-commands.js';
 import { registerDashboardCommands } from '../admin/dashboard-commands.js';
 import { handleStarsPreCheckout, handleStarsSuccessfulPayment } from '../payments/telegram-stars.js';
+import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
+import { checkForceSubscription } from '../access/force-subscription.js';
+
+function buildMainForceSubPrompt(missing, showStatus = false) {
+  const hasRequestMode = missing.some((c) => c.mode === 'request');
+  const labels = missing.slice(0, 20).map((channel) => {
+    const badge = channel.mode === 'request' ? '📩' : '📢';
+    const modeHint = channel.mode === 'request' ? ' <i>(Request to Join)</i>' : '';
+    const errHint = showStatus && channel.checkStatus === 'check_failed' ? ' <i>(verification temporarily unavailable)</i>' : '';
+    return `• ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
+  }).join('\n');
+  const rows = missing.slice(0, 20).map((channel) => {
+    const prefix = channel.mode === 'request' ? '📩 Request to Join ' : '📢 Join ';
+    return [{ text: prefix + String(channel.title ?? 'channel').slice(0, 36), url: channel.join_url }];
+  });
+  rows.push([{ text: '✅ I Joined — Verify', callback_data: 'cc:fsub_verify' }]);
+  const actionPrompt = hasRequestMode
+    ? 'Please join / send a join request to the channel(s) below to use this bot:'
+    : 'Please join the required channel(s) below to use this bot:';
+  return {
+    text: `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>Then tap ✅ I Joined — Verify.</i>`,
+    extra: { parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } },
+  };
+}
 
 export const MAIN_BOT_MENU_COMMANDS = Object.freeze([
   { command: 'start', description: 'Open FileStore Hub & main menu' },
@@ -32,10 +56,10 @@ export function createMainBot(config, logger, pool) {
   const bot = new Telegraf(config.mainBotToken);
   if (config.backupService) registerDatabaseCommands(bot, config, config.backupService);
   bot.use(async (ctx, next) => {
-    if (ctx.chat?.type && ctx.chat.type !== 'private' && !isAdmin(ctx.from?.id, config.adminIds)) {
+    if (ctx.chat?.type && ctx.chat.type !== 'private' && !ctx.chatJoinRequest && !isAdmin(ctx.from?.id, config.adminIds)) {
       return;
     }
-    if (ctx.from?.id) {
+    if (ctx.from?.id && !ctx.chatJoinRequest) {
       try {
         const res = await upsertTelegramUser(pool, ctx.from);
         ctx.state = ctx.state ?? {};
@@ -44,7 +68,60 @@ export function createMainBot(config, logger, pool) {
         logger?.warn?.({ userId: ctx.from.id, error: error.message }, 'Main Bot user upsert failed');
       }
     }
+    const isOwnerCaller = !Array.isArray(config?.adminIds) || isAdmin(ctx.from?.id, config.adminIds);
+    const skipForceSubGate = Boolean(
+      ctx.chatJoinRequest
+      || ctx.preCheckoutQuery
+      || ctx.message?.successful_payment
+      || ctx.callbackQuery?.data === 'cc:fsub_verify'
+      || (ctx.chat?.type && ctx.chat.type !== 'private')
+      || !ctx.from?.id
+      || isOwnerCaller,
+    );
+    if (!skipForceSubGate) {
+      try {
+        const forceSub = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, null);
+        if (!forceSub.passed) {
+          if (ctx.callbackQuery) {
+            await ctx.answerCbQuery('Please join the required channel(s) first.').catch(() => {});
+          }
+          const prompt = buildMainForceSubPrompt(forceSub.missing);
+          await ctx.reply(prompt.text, prompt.extra);
+          return;
+        }
+      } catch (error) {
+        logger?.warn?.({ userId: ctx.from?.id, error: error.message }, 'Main Bot force-sub check failed');
+      }
+    }
     return next();
+  });
+
+  bot.action('cc:fsub_verify', async (ctx) => {
+    try {
+      await ctx.answerCbQuery('Checking subscriptions… 🔍').catch(() => {});
+      const result = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, null);
+      if (result.passed) {
+        const msg = '✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — tap below to open FileStore! 🚀';
+        const extra = {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [[{ text: '🎛 Main Menu', callback_data: 'cc:home' }]] },
+        };
+        try {
+          return await ctx.editMessageText(msg, extra);
+        } catch {
+          return await ctx.reply(msg, extra);
+        }
+      }
+      const prompt = buildMainForceSubPrompt(result.missing, true);
+      try {
+        return await ctx.editMessageText(prompt.text, prompt.extra);
+      } catch {
+        return await ctx.reply(prompt.text, prompt.extra);
+      }
+    } catch (error) {
+      logger?.warn?.({ userId: ctx.from?.id, error: error.message }, 'Main Bot force-sub verify failed');
+      await ctx.answerCbQuery('Verification temporarily unavailable. Try again.', { show_alert: true }).catch(() => {});
+    }
   });
 
   let controlCenter;
@@ -110,6 +187,20 @@ export function createMainBot(config, logger, pool) {
   registerPaymentAdminCommands(adminRouter.adminBot, pool, config, logger);
   registerAutoDeleteCommands(adminRouter.adminBot, pool, logger);
   registerDashboardCommands(adminRouter.adminBot, pool, logger, config);
+
+  bot.on('chat_join_request', async (ctx) => {
+    const req = ctx.chatJoinRequest;
+    if (!req?.chat?.id || !req?.from?.id) return;
+    try {
+      await recordForceSubJoinRequest(pool, {
+        telegramChatId: req.chat.id,
+        userTelegramId: req.from.id,
+        inviteLink: req.invite_link?.invite_link ?? null,
+      });
+    } catch (error) {
+      logger?.warn?.({ chatId: req.chat.id, userId: req.from.id, error: error.message }, 'Failed to record Main Bot force-sub join request');
+    }
+  });
 
   bot.on('pre_checkout_query', (ctx) => handleStarsPreCheckout(bot, pool, ctx, config.mainBotToken, logger));
   bot.on('message', async (ctx, next) => {

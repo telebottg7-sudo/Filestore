@@ -58,3 +58,35 @@ test('channel setup actions reject non-owner and support forwarded post',async()
   await handlers.get('message')({...ctx,message:{text:'ordinary text'}},async()=>{nextCalled=true});
   assert.equal(nextCalled,true);
 });
+
+test('backup command surfaces safe specific failure reasons and built-in Node format notice',async()=>{
+  const actions=new Map(),commands=new Map();
+  const bot={action:(p,fn)=>actions.set(p,fn),command:(p,fn)=>{for(const k of [].concat(p))commands.set(k,fn)},on:()=>{}};
+  let mode='fail-safe';
+  const replies=[];
+  const service={
+    status:async()=>({active:'primary',chatId:channel,enabled:true,keyMode:'bot-token',standbyConfigured:true,busy:false,intervalHours:24,backups:0}),
+    backup:async()=>{
+      if(mode==='fail-safe')throw new Error('Database authentication failed. Check DATABASE_URL credentials.');
+      if(mode==='fail-raw')throw new Error('postgresql://admin:leakedsecret@db.internal/prod');
+      return {createdAt:'2027-01-01T00:00:00Z',parts:1,manifestFileId:'mf_123',mode:'node-pg'};
+    },
+  };
+  registerDatabaseCommands(bot,{adminIds:[42]},service);
+  const ctx={chat:{type:'private'},from:{id:42},reply:async text=>{replies.push(text)},telegram:{},answerCbQuery:async()=>{}};
+
+  await actions.get('db:backup')(ctx);
+  await new Promise(r=>setTimeout(r,20));
+  assert.match(replies.at(-1),/Database authentication failed/);
+
+  mode='fail-raw';
+  await commands.get('backup')(ctx);
+  await new Promise(r=>setTimeout(r,20));
+  assert.doesNotMatch(replies.at(-1),/leakedsecret|db\.internal/);
+  assert.match(replies.at(-1),/Backup failed\./);
+
+  mode='ok-node';
+  await commands.get('backup')(ctx);
+  await new Promise(r=>setTimeout(r,20));
+  assert.match(replies.at(-1),/Built-in Node PostgreSQL snapshot/);
+});

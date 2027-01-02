@@ -8,6 +8,7 @@ import { createDeliveryWorker } from './worker.js';
 import { createCreatorBroadcastWorker } from '../broadcast/worker.js';
 import { createAutoDeleteWorker } from './auto-delete-worker.js';
 import { checkForceSubscription } from '../access/force-subscription.js';
+import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
 import { upsertTelegramUser } from '../access/user-repository.js';
 import { trackDeliveryBotUser } from '../web/user-management-repository.js';
 import { evaluateAccess } from '../access/access-manager.js';
@@ -50,10 +51,22 @@ async function getStarsConfig(pool) {
 
 
 function getMissingSubscriptionMarkup(missing, ownerId = null) {
-  const rows = missing.slice(0, 20).map((channel) => [Markup.button.url('📢 Join ' + String(channel.title ?? 'channel').slice(0, 40), channel.join_url)]);
+  const rows = missing.slice(0, 20).map((channel) => {
+    const prefix = channel.mode === 'request' ? '📩 Request to Join ' : '📢 Join ';
+    return [Markup.button.url(prefix + String(channel.title ?? 'channel').slice(0, 36), channel.join_url)];
+  });
   const cb = ownerId ? `fs_verify:${ownerId}` : 'fs_verify';
   rows.push([Markup.button.callback('✅ I Joined — Verify', cb)]);
   return Markup.inlineKeyboard(rows);
+}
+
+function formatMissingForceSubLines(missing, { showStatus = false } = {}) {
+  return missing.slice(0, 20).map((channel) => {
+    const badge = channel.mode === 'request' ? '📩' : '📢';
+    const modeHint = channel.mode === 'request' ? ' <i>(Request to Join)</i>' : '';
+    const errHint = showStatus && channel.checkStatus === 'check_failed' ? ' <i>(verification temporarily unavailable)</i>' : '';
+    return `• ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
+  }).join('\n');
 }
 
 async function logForceSubEvent(pool, logger, eventType, userId, result) {
@@ -65,16 +78,17 @@ async function logForceSubEvent(pool, logger, eventType, userId, result) {
 }
 
 
-async function enforceForceSub(ctx, telegram, pool, userId, logger, promptSuffix = 'Then tap ✅ I Joined — Verify.', ownerId = null) {
-  // Delivery bots enforce creator-owned channels only. Main-bot owner channels are not delivery requirements.
-  const forceSub = ownerId === null || ownerId === undefined
-    ? { enabled: false, passed: true, missing: [] }
-    : await checkForceSubscription(telegram, pool, userId, ownerId);
+async function enforceForceSub(ctx, telegram, pool, userId, logger, promptSuffix = 'Then tap ✅ I Joined — Verify.', ownerId = null, fallbackTelegram = null) {
+  const forceSub = await checkForceSubscription(telegram, pool, userId, ownerId ?? null, { fallbackTelegram });
   await logForceSubEvent(pool, logger, forceSub.passed ? 'force_sub_verified' : 'force_sub_blocked', userId, forceSub);
   if (!forceSub.passed) {
-    const labels = forceSub.missing.slice(0, 20).map((channel) => `• 📢 <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>`).join('\n');
+    const labels = formatMissingForceSubLines(forceSub.missing);
+    const hasRequestMode = forceSub.missing.some((c) => c.mode === 'request');
+    const actionPrompt = hasRequestMode
+      ? 'Please join / send a join request to the channel(s) below to unlock access:'
+      : 'Please join the required channel(s) below to unlock access:';
     await ctx.reply(
-      `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\nPlease join the required channel(s) below to unlock access:\n\n${labels}\n\n👉 <i>${escapeHtml(promptSuffix)}</i>`,
+      `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>${escapeHtml(promptSuffix)}</i>`,
       { ...HTML, ...getMissingSubscriptionMarkup(forceSub.missing, ownerId) },
     );
   }
@@ -166,17 +180,17 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
   return { allowed: true, paidEntitled };
 }
 
-async function showForceSubStatus(ctx, telegram, pool, userId, logger) {
-  const result = await checkForceSubscription(telegram, pool, userId, null);
+async function showForceSubStatus(ctx, telegram, pool, userId, logger, ownerId = null, fallbackTelegram = null) {
+  const result = await checkForceSubscription(telegram, pool, userId, ownerId ?? null, { fallbackTelegram });
   await logForceSubEvent(pool, logger, result.passed ? 'force_sub_verified' : 'force_sub_blocked', userId, result);
   if (result.passed) {
     await ctx.reply('✅ <b>Subscription Check Passed!</b>\n\nAll required channels are joined — you are good to go! 🚀', HTML);
     return result;
   }
-  const labels = result.missing.slice(0, 20).map((channel) => `• 📢 <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${channel.checkStatus === 'check_failed' ? ' <i>(verification temporarily unavailable)</i>' : ''}`).join('\n');
+  const labels = formatMissingForceSubLines(result.missing, { showStatus: true });
   await ctx.reply(
-    `🔒 <b>Join Required Channels First</b>\n━━━━━━━━━━━━━━━━━━\n\n${labels}\n\n👉 <i>Join the channel(s) above, then tap Verify.</i>`,
-    { ...HTML, ...getMissingSubscriptionMarkup(result.missing, null) },
+    `🔒 <b>Join Required Channels First</b>\n━━━━━━━━━━━━━━━━━━\n\n${labels}\n\n👉 <i>Join or request to join the channel(s) above, then tap Verify.</i>`,
+    { ...HTML, ...getMissingSubscriptionMarkup(result.missing, ownerId) },
   );
   return result;
 }
@@ -197,6 +211,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     includeGlobal: botMeta.includeGlobal !== false,
   };
   const botOwnerScope = botMeta.ownerTelegramId ?? null;
+  const fallbackTelegram = config?.notifyTelegram ?? null;
   let resolvedMainBotUsername = normalizeMainBotUsername(botMeta.mainBotUsername ?? config?.mainBotUsername);
 
   async function resolveMainBotUsername() {
@@ -231,6 +246,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   }
 
   bot.use(async (ctx, next) => {
+    if (ctx.chatJoinRequest) return next();
     if (ctx.from && workerScope.deliveryBotId) {
       try { await trackDeliveryBotUser(pool, workerScope.deliveryBotId, ctx.from); }
       catch (error) { logger.warn({ userId: ctx.from.id, error: error.message }, 'Delivery bot user tracking failed'); }
@@ -242,6 +258,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     const allowed = ['/start', '/premium', '/me', '/file', '/verify', '/get', '/paid', '/batch', '/batch_get', '/checkpoint_status', '/access_status', '/cancel', '/help'].includes(command)
       || Boolean(ctx.message?.successful_payment)
       || Boolean(ctx.preCheckoutQuery)
+      || Boolean(ctx.chatJoinRequest)
       || hasPendingUtr
       || cbData === 'fs_me'
       || cbData === 'fs_file_list'
@@ -256,6 +273,21 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       || cbData.startsWith('fs_fp_');
     if (allowed) return next();
     if (ctx.chat?.type === 'private') await ctx.reply('🤖 Open a valid FileStore share link, or use /start, /premium, /me, or /file.');
+  });
+
+  bot.on('chat_join_request', async (ctx) => {
+    const req = ctx.chatJoinRequest;
+    if (!req?.chat?.id || !req?.from?.id) return;
+    try {
+      await recordForceSubJoinRequest(pool, {
+        telegramChatId: req.chat.id,
+        userTelegramId: req.from.id,
+        inviteLink: req.invite_link?.invite_link ?? null,
+        deliveryBotId: workerScope.deliveryBotId,
+      });
+    } catch (error) {
+      logger?.warn?.({ chatId: req.chat.id, userId: req.from.id, error: error.message }, 'Failed to record Delivery Bot force-sub join request');
+    }
   });
 
   bot.on('pre_checkout_query', (ctx) => handleStarsPreCheckout(bot, pool, ctx, token, logger));
@@ -341,6 +373,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   async function openPlanCheckout(ctx, planId, edit = false) {
     const match = await loadSinglePlanCheckoutOption(planId);
     if (!match) return ctx.reply('⚠️ This Premium plan is unavailable or disabled.');
+    if (!isAdmin(ctx.from?.id, config.adminIds)) {
+      const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and open the plan again.', match.plan.owner_telegram_id ?? null, fallbackTelegram);
+      if (!forceSub.passed) return;
+    }
     if (match.unconfigured) {
       return ctx.reply('⚙️ Online checkout is not active for this Premium plan yet. Please check back soon!');
     }
@@ -430,6 +466,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   bot.command('premium', async (ctx) => {
     try {
       await upsertTelegramUser(pool, ctx.from);
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and run /premium again.', botOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
       await renderPremiumPlans(ctx, false);
     } catch (error) {
       logger.warn({ error: error.message }, 'Premium listing failed');
@@ -439,15 +479,25 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
 
   bot.action('fs_prem_list', async (ctx) => {
     await safeAnswer(ctx);
-    try { await renderPremiumPlans(ctx, true, botOwnerScope); }
-    catch { await ctx.reply('❌ Could not load Premium plans.'); }
+    try {
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify to continue.', botOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
+      await renderPremiumPlans(ctx, true, botOwnerScope);
+    } catch { await ctx.reply('❌ Could not load Premium plans.'); }
   });
 
   bot.action(/^fs_cprem_list:(\d+)$/, async (ctx) => {
     await safeAnswer(ctx);
     const creatorId = Number(ctx.match[1]);
-    try { await renderPremiumPlans(ctx, true, creatorId); }
-    catch { await ctx.reply('❌ Could not load creator Premium plans.'); }
+    try {
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify to continue.', creatorId, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
+      await renderPremiumPlans(ctx, true, creatorId);
+    } catch { await ctx.reply('❌ Could not load creator Premium plans.'); }
   });
 
   bot.action(/^fs_premium_(\d+)$/, async (ctx) => {
@@ -495,7 +545,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     const sessionId = Number(ctx.match[1]);
     try {
       await ctx.answerCbQuery('Checking FamPay payment via Gmail… 🔍');
-      const result = await verifyFamPaySession(pool, config, sessionId, { userId: ctx.from.id });
+      const result = await verifyFamPaySession(pool, config, sessionId, {
+        userId: ctx.from.id,
+        notifyTelegram: config?.notifyTelegram ?? fallbackTelegram ?? bot.telegram,
+      });
       if (result.status === 'verified' || result.status === 'already_applied') {
         pendingUtrInputs.delete(String(ctx.from.id));
         return ctx.reply(formatVerificationSuccessMessage(result), HTML);
@@ -542,6 +595,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       const result = await verifyFamPaySession(pool, config, sessionId, {
         userId: ctx.from.id,
         submittedUtr: text,
+        notifyTelegram: config?.notifyTelegram ?? fallbackTelegram ?? bot.telegram,
       });
       if (result.status === 'verified' || result.status === 'already_applied') {
         pendingUtrInputs.delete(String(ctx.from.id));
@@ -564,7 +618,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     if (!link || !link.is_active) return ctx.reply('⚠️ Paid link is invalid, expired, or disabled.');
     await recordLinkOpen(pool, 'paid_file', link.id, ctx.from.id, workerScope.deliveryBotId).catch((error) => logger.warn({ error: error.message }, 'Paid link view tracking failed'));
     const creatorOwnerScope = resolveCreatorScope(link.created_by);
-    const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then use /verify and retry.', creatorOwnerScope);
+    const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then use /verify and retry.', creatorOwnerScope, fallbackTelegram);
     if (!forceSub.passed) return;
     const purchase = await requestPaidFilePurchase(pool, linkCode, ctx.from);
     if (purchase.alreadyPaid) {
@@ -626,7 +680,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     if (!batch || !batch.is_active) return ctx.reply('⚠️ Batch link invalid, expired, or disabled.');
     await recordLinkOpen(pool, 'paid_batch', batch.id, ctx.from.id, workerScope.deliveryBotId).catch((error) => logger.warn({ error: error.message }, 'Paid batch view tracking failed'));
     const creatorOwnerScope = resolveCreatorScope(batch.created_by);
-    const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then verify and retry.', creatorOwnerScope);
+    const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then verify and retry.', creatorOwnerScope, fallbackTelegram);
     if (!forceSub.passed) return;
     const result = await requestPaidBatchPurchase(pool, code, ctx.from);
     if (result.alreadyPaid) {
@@ -690,6 +744,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     const payload = (ctx.startPayload ?? getCommandArgs(ctx)[0] ?? '').trim();
     if (!payload) {
       const adminCaller = Array.isArray(config?.adminIds) && config.adminIds.length > 0 && isAdmin(ctx.from.id, config.adminIds);
+      if (!adminCaller) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify or send /start again.', botOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
       const mainBotUsername = await resolveMainBotUsername();
       const customStart = workerScope.deliveryBotId
         ? await getCachedDeliveryBotStartConfig(pool, workerScope.deliveryBotId)
@@ -787,7 +845,12 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       }
       const creatorPremMatch = /^cprem_(\d+)$/i.exec(payload);
       if (creatorPremMatch) {
-        return await renderPremiumPlans(ctx, false, Number(creatorPremMatch[1]));
+        const creatorId = Number(creatorPremMatch[1]);
+        if (!isAdmin(ctx.from?.id, config.adminIds)) {
+          const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and open the link again.', creatorId, fallbackTelegram);
+          if (!forceSub.passed) return;
+        }
+        return await renderPremiumPlans(ctx, false, creatorId);
       }
 
       const adminUser = isAdmin(ctx.from.id, config.adminIds);
@@ -804,7 +867,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
 
         const creatorOwnerScope = resolveCreatorScope(shareLink.created_by);
         if (!adminUser) {
-          const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and open the link again.', creatorOwnerScope);
+          const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and open the link again.', creatorOwnerScope, fallbackTelegram);
           if (!forceSub.passed) return;
 
           for (const item of activeItems) {
@@ -841,7 +904,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       }
       const creatorOwnerScope = resolveCreatorScope(directFile.uploaded_by);
       if (!adminUser) {
-        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify.', creatorOwnerScope);
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify.', creatorOwnerScope, fallbackTelegram);
         if (!forceSub.passed) return;
         const check = await verifyFileDeliveryAccess(ctx, pool, config, logger, bot.botInfo, ctx.from.id, directFile.id, forceSub, undefined, creatorOwnerScope);
         if (!check.allowed) return;
@@ -958,7 +1021,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       const batch = await getPaidBatch(pool, code);
       if (!batch || !batch.is_active) return ctx.reply('⚠️ Batch link invalid, expired, or disabled.');
       const creatorOwnerScope = resolveCreatorScope(batch.created_by);
-      const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Verify before requesting delivery.', creatorOwnerScope);
+      const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Verify before requesting delivery.', creatorOwnerScope, fallbackTelegram);
       if (!forceSub.passed) return;
       const items = await getBatchItems(pool, code);
       if (!items.length) return ctx.reply('📭 This batch has no files.');
@@ -981,7 +1044,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   bot.command('verify', async (ctx) => {
     try {
       await upsertTelegramUser(pool, ctx.from);
-      await showForceSubStatus(ctx, ctx.telegram, pool, ctx.from.id, logger);
+      await showForceSubStatus(ctx, ctx.telegram, pool, ctx.from.id, logger, botOwnerScope, fallbackTelegram);
     } catch (error) {
       logger.warn({ userId: ctx.from.id, error: error.message }, 'Force-sub verification command failed');
       await ctx.reply('⚠️ Subscription verification is temporarily unavailable. Please try again later.');
@@ -993,17 +1056,15 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       await ctx.answerCbQuery('Checking subscriptions… 🔍');
       await upsertTelegramUser(pool, ctx.from);
       const ownerScope = ctx.match?.[1] ? Number(ctx.match[1]) : null;
-      const result = ownerScope === null
-        ? { enabled: false, passed: true, missing: [] }
-        : await checkForceSubscription(ctx.telegram, pool, ctx.from.id, ownerScope);
+      const result = await checkForceSubscription(ctx.telegram, pool, ctx.from.id, ownerScope, { fallbackTelegram });
       await logForceSubEvent(pool, logger, result.passed ? 'force_sub_verified' : 'force_sub_blocked', ctx.from.id, result);
       if (result.passed) {
-        try { await ctx.editMessageText('✅ <b>Subscription verification passed!</b>\n\nAll required channels are joined — open your link again to receive your files! 🚀', HTML); } catch {}
+        try { await ctx.editMessageText('✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — open your link again to receive your files! 🚀', HTML); } catch {}
       } else {
-        const labels = result.missing.map((channel) => `• 📢 <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${channel.checkStatus === 'check_failed' ? ' <i>(verification unavailable)</i>' : ''}`).join('\n');
+        const labels = formatMissingForceSubLines(result.missing, { showStatus: true });
         try {
           await ctx.editMessageText(
-            `🔒 <b>Some channels are still missing:</b>\n\n${labels}\n\n👉 <i>Join them and tap Verify again.</i>`,
+            `🔒 <b>Some channels are still missing:</b>\n\n${labels}\n\n👉 <i>Join or request to join them and tap Verify again.</i>`,
             { ...HTML, ...getMissingSubscriptionMarkup(result.missing, ownerScope) },
           );
         } catch {}
@@ -1023,7 +1084,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       const creatorOwnerScope = resolveCreatorScope(file.uploaded_by);
       if (!isAdmin(ctx.from.id, config.adminIds)) {
         await upsertTelegramUser(pool, ctx.from);
-        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify.', creatorOwnerScope);
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify.', creatorOwnerScope, fallbackTelegram);
         if (!forceSub.passed) return;
         const access = await verifyFileDeliveryAccess(ctx, pool, config, logger, bot.botInfo, ctx.from.id, file.id, forceSub, undefined, creatorOwnerScope);
         if (!access.allowed) return;
@@ -1105,7 +1166,11 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     try {
       await upsertTelegramUser(pool, ctx.from);
       const scopeId = botOwnerScope !== null && botOwnerScope !== undefined ? Number(botOwnerScope) : null;
-      const [premiumRes, paidContent, forceSub] = await Promise.all([
+      const forceSub = isAdmin(ctx.from?.id, config.adminIds)
+        ? await checkForceSubscription(ctx.telegram, pool, ctx.from.id, scopeId, { fallbackTelegram })
+        : await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify to view your account.', scopeId, fallbackTelegram);
+      if (!forceSub.passed && !isAdmin(ctx.from?.id, config.adminIds)) return;
+      const [premiumRes, paidContent] = await Promise.all([
         pool.query(
           `SELECT p.name, m.expires_at, m.owner_telegram_id, u.username AS creator_username
            FROM premium_memberships m
@@ -1120,9 +1185,6 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
           [ctx.from.id],
         ),
         fetchUserUnlockedPaidContent(ctx.from.id).catch(() => ({ files: [], batches: [] })),
-        scopeId !== null
-          ? checkForceSubscription(ctx.telegram, pool, ctx.from.id, scopeId)
-          : Promise.resolve({ enabled: false, passed: true, missing: [] }),
       ]);
 
       const memberships = premiumRes.rows || [];
@@ -1186,7 +1248,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
         }
       }
 
-      if (scopeId !== null && forceSub.enabled) {
+      if (forceSub.enabled) {
         accessItems.push(`• <b>Channels:</b> ${forceSub.passed ? '✅ Joined' : `🔒 Join ${forceSub.missing.length} channel(s)`}`);
       }
       accessItems.push(`• <b>Paid Files Unlocked:</b> <code>${paidCount}</code>`);
@@ -1212,6 +1274,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   async function renderUserPaidFiles(ctx, edit = false) {
     try {
       await upsertTelegramUser(pool, ctx.from);
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify to view your files.', botOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
       const { files, batches } = await fetchUserUnlockedPaidContent(ctx.from.id);
       if (!files.length && !batches.length) {
         const emptyText = [
@@ -1330,8 +1396,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       }
 
       const creatorOwnerScope = resolveCreatorScope(file.uploaded_by);
-      const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and try /file again.', creatorOwnerScope);
-      if (!forceSub.passed) return;
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and try /file again.', creatorOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
 
       if (!file.telegram_message_id || !file.storage_chat_id || !file.storage_channel_enabled) {
         return ctx.reply('⚠️ This file currently has no usable storage message.');
@@ -1370,8 +1438,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       }
 
       const creatorOwnerScope = resolveCreatorScope(batch.created_by);
-      const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and try /file again.', creatorOwnerScope);
-      if (!forceSub.passed) return;
+      if (!isAdmin(ctx.from?.id, config.adminIds)) {
+        const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and try /file again.', creatorOwnerScope, fallbackTelegram);
+        if (!forceSub.passed) return;
+      }
 
       const items = await getBatchItems(pool, batch.public_code);
       if (!items.length) return ctx.reply('📭 This batch has no active files.');

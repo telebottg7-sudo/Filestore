@@ -1,8 +1,76 @@
 import { getAdminDashboardStats, formatAdminDashboard, getPaymentReconciliationStats, listRecentPayments, listPaymentTransactions, getPaymentTransactionDetail, searchPaymentTransactions, getPaymentAnalytics, formatPaymentAnalytics } from './dashboard-repository.js';
 import { applyVerifiedPayment } from '../payments/fulfillment-repository.js';
 import { getOperationalHealth, formatOperationalHealth } from './operational-health.js';
-import { getCommandArgs, getCommandArgText } from '../bot/telegram-utils.js';
+import { getCommandArgs, getCommandArgText, escapeHtml } from '../bot/telegram-utils.js';
 import { formatMoney, parsePositiveInt } from '../utils/validation.js';
+import {
+  createDatabaseBackup,
+  getDatabaseBackupSummary,
+  generateDatabaseGuideMarkdown,
+  formatBytesCompact,
+} from '../database/backup.js';
+
+const TELEGRAM_SAFE_DOC_BYTES = 45 * 1024 * 1024;
+
+export async function sendDatabaseBackupFiles(ctx, pool, logger, mode = 'both') {
+  if (mode === 'guide') {
+    const summary = await getDatabaseBackupSummary(pool).catch(() => null);
+    const guide = generateDatabaseGuideMarkdown({
+      stats: summary,
+      generatedAt: summary?.generatedAt || new Date().toISOString(),
+    });
+    await ctx.replyWithDocument(
+      { source: Buffer.from(guide, 'utf8'), filename: 'FILESTORE_DATABASE_GUIDE.md' },
+      {
+        caption: [
+          '📘 <b>FileStore Database Guide</b>',
+          summary ? `🗄 Tables: <code>${summary.tableCount}</code> · Rows: <code>${summary.totalRows}</code>` : '',
+          '<i>Includes table reference, encryption key notes, and restore steps.</i>',
+        ].filter(Boolean).join('\n'),
+        parse_mode: 'HTML',
+      },
+    );
+    return { guideOnly: true, summary };
+  }
+
+  const backup = await createDatabaseBackup(pool);
+  const useGzip = backup.byteSize > TELEGRAM_SAFE_DOC_BYTES;
+  const docBuffer = useGzip ? backup.toGzipBuffer() : backup.contentBuffer;
+  const docFilename = useGzip ? `${backup.filename}.gz` : backup.filename;
+  const sizeLabel = formatBytesCompact(docBuffer.length);
+
+  await ctx.replyWithDocument(
+    { source: docBuffer, filename: docFilename },
+    {
+      caption: [
+        '💾 <b>FileStore Full Database Backup</b>',
+        `🗄 Tables: <code>${backup.tableCount}</code> · Rows: <code>${backup.rowCount}</code> · Size: <code>${escapeHtml(sizeLabel)}</code>`,
+        `🕒 Snapshot (UTC): <code>${escapeHtml(backup.generatedAt)}</code>`,
+        useGzip ? '🗜 <i>Compressed as .sql.gz (exceeded 45 MB raw).</i>' : '',
+        '🔐 <i>Keep your TOKEN_ENCRYPTION_KEY env var safe alongside this backup.</i>',
+      ].filter(Boolean).join('\n'),
+      parse_mode: 'HTML',
+    },
+  );
+
+  const guide = generateDatabaseGuideMarkdown({
+    stats: backup,
+    generatedAt: backup.generatedAt,
+  });
+  await ctx.replyWithDocument(
+    { source: Buffer.from(guide, 'utf8'), filename: 'FILESTORE_DATABASE_GUIDE.md' },
+    {
+      caption: '📘 <b>Database Architecture &amp; Restore Guide</b> — Step-by-step instructions &amp; schema reference.',
+      parse_mode: 'HTML',
+    },
+  );
+
+  logger?.info?.(
+    { tableCount: backup.tableCount, rowCount: backup.rowCount, byteSize: docBuffer.length, compressed: useGzip },
+    'Owner exported full database backup via Telegram',
+  );
+  return backup;
+}
 
 export function formatPaymentReconciliation(stats) {
   return [
@@ -153,6 +221,15 @@ export function registerDashboardCommands(bot, pool, logger, config = null) {
   bot.command('health', async (ctx) => {
     try { await ctx.reply(formatOperationalHealth(await getOperationalHealth(pool))); }
     catch (error) { logger.error({ error: error.message }, 'Operational health query failed'); await ctx.reply('Health report unavailable. Check database connection and migrations.'); }
+  });
+  bot.command('backup', async (ctx) => {
+    await ctx.reply('⏳ Generating full PostgreSQL database backup & guide...');
+    try {
+      await sendDatabaseBackupFiles(ctx, pool, logger, 'both');
+    } catch (error) {
+      logger.error({ error: error.message }, 'Database backup export failed');
+      await ctx.reply('❌ Database backup failed: ' + error.message);
+    }
   });
   bot.command('dashboard', show);
   bot.command('stats', show);

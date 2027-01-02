@@ -20,7 +20,7 @@ export function startFamPayVerificationWorker(pool, config, logger, telegram, bo
     running = true;
     let nextDelay = intervalMs;
     try {
-      const settled = await scanPendingFamPaySessions(pool, config, logger);
+      const settled = await scanPendingFamPaySessions(pool, config, logger, undefined, config?.notifyTelegram ?? telegram);
       for (const item of settled) {
         const session = item.session;
         const targetBotId = session.metadata?.deliveryBotId;

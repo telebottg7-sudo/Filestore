@@ -91,7 +91,31 @@ export function createBackupService(source=process.env,logger=console,io={}) {
     return {chatId:config?.chatId||null,keyMode:config?.keyMode??null,enabled:config?.enabled===true, invalid, busy, active:config?.activeDatabase??'unknown', standbyConfigured:Boolean(config?.standbyUrl),
       lastSuccess:lastSuccess??recent[0]?.createdAt??null,lastError, intervalHours:config?config.intervalMs/3600000:null, backups:recent.length,lastRestore,lastRestoreError,history:recent.slice(0,5).map(r=>({createdAt:r.createdAt,source:r.source,totalBytes:r.totalBytes,parts:r.parts,manifestFileId:r.manifestFileId}))};
   }
-  async function backup(telegram) {
+const SAFE_BACKUP_ERROR_PREFIXES = /^(Backup destination must be a private channel\.|pg_dump unavailable|pg_dump failed \(exit |Unsupported PostgreSQL backup connection option|Database backup exceeds|Database authentication failed|Database not found|Database connection failed|Database connection limit or quota|Database user lacks permission|Built-in PostgreSQL snapshot failed|Telegram did not |No active database configured\.)/;
+
+function safeBackupError(error) {
+  const message = String(error?.message ?? '');
+  if (SAFE_BACKUP_ERROR_PREFIXES.test(message)) return message;
+  const code = String(error?.code ?? '').toUpperCase();
+  if (code === 'ENOSPC') return 'Insufficient disk space for temporary backup files.';
+  if (code === 'EACCES' || code === 'EROFS' || code === 'EPERM') return 'Temporary backup directory is not writable.';
+  if (code === '28P01' || code === '28000') return 'Database authentication failed. Check DATABASE_URL credentials.';
+  if (code === '3D000') return 'Database not found. Check the database name in DATABASE_URL.';
+  if (['53100', '53200', '53300', '53400'].includes(code)) return 'Database connection limit or quota reached.';
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', '08001', '08006'].includes(code)) {
+    return 'Database connection failed. Check host, network, SSL and database availability.';
+  }
+  const tgCode = Number(error?.response?.error_code ?? error?.code);
+  if (tgCode === 403) return 'Backup channel permission denied. Ensure the main bot is an administrator with Post Messages permission.';
+  if (tgCode === 400 && /chat not found|have no rights|not enough rights/i.test(String(error?.response?.description ?? message))) {
+    return 'Backup channel permission denied. Ensure the main bot is an administrator with Post Messages permission.';
+  }
+  if (tgCode === 413) return 'Telegram rejected a backup chunk as too large.';
+  if (tgCode === 429) return 'Telegram rate limited the backup upload. Try again shortly.';
+  return 'Backup failed; check database client, quota, private channel permissions and disk space.';
+}
+
+async function backup(telegram) {
     if (!config?.enabled) throw new Error('Backup is not configured. Open /database to set the private backup channel.');
     if (busy) throw new Error('A database backup or restore is already running.');
     busy=true;
@@ -103,7 +127,8 @@ export function createBackupService(source=process.env,logger=console,io={}) {
       const result=await temporary(async dir=>{
         const archive=join(dir,'database.dump'), encrypted=join(dir,'database.enc');
         const createdAt=new Date().toISOString(), backupId=randomUUID();
-        await dump(config.backupUrl,archive);
+        const dumpResult=await dump(config.backupUrl,archive);
+        const mode=dumpResult?.mode==='node-pg'?'node-pg':'pg_dump';
         if ((await stat(archive)).size+36 > MAX_BACKUP_BYTES) throw new Error('Database backup exceeds the 1 GiB encrypted archive limit.');
         await encryptArchive(archive,encrypted,config.key);
         await rm(archive,{force:true});
@@ -128,7 +153,7 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         if(sent.message_id)messageIds.push(sent.message_id);
         if(!sent.document?.file_id)throw new Error('Telegram did not confirm backup manifest.');
         manifestPublished=true;
-        return {backupId,createdAt,totalBytes,parts:parts.length,manifestFileId:sent.document.file_id,messageIds,chatId:config.chatId,source:config.activeDatabase};
+        return {backupId,createdAt,totalBytes,parts:parts.length,manifestFileId:sent.document.file_id,messageIds,chatId:config.chatId,source:config.activeDatabase,mode};
       });
       lastSuccess=result.createdAt;lastError=null;
       try {
@@ -139,12 +164,16 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         // retained snapshot, and never treat retention failure as a backup failure.
         for(const old of all.slice(5)) for(const id of old.messageIds) await telegram.deleteMessage(config.chatId,id).catch(()=>{});
       } catch { logger.warn?.('Backup uploaded, but its local catalog could not be updated. Keep the Telegram manifest.'); }
-      logger.info?.({parts:result.parts,bytes:result.totalBytes},'Encrypted PostgreSQL backup uploaded');
+      logger.info?.({parts:result.parts,bytes:result.totalBytes,mode:result.mode},'Encrypted PostgreSQL backup uploaded');
       return result;
     } catch(error) {
       if(!manifestPublished)for(const id of messageIds)await telegram.deleteMessage(config.chatId,id).catch(()=>{});
-      lastError='Backup failed; check database client, quota, private channel permissions and disk space.';
-      throw new Error(lastError);
+      const reason=safeBackupError(error);
+      const rawCode=String(error?.response?.error_code??error?.code??'');
+      const code=/^[A-Za-z0-9_]{1,16}$/.test(rawCode)?rawCode:undefined;
+      logger.warn?.({reason,...(code?{code}:{})},'Encrypted PostgreSQL backup failed');
+      lastError=reason;
+      throw new Error(reason);
     } finally { busy=false; }
   }
   async function restore(telegram, manifestInput) {

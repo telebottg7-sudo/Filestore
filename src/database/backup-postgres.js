@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import pg from 'pg';
 import { databaseIdentity } from './backup-config.js';
+import { detectBackupFormat, dumpPostgresWithNode, restorePostgresWithNode } from './backup-node.js';
 
 // DSN goes in the child environment (not argv/logs); never forward stderr, which
 // may contain credentials or confidential database values.
@@ -20,13 +21,28 @@ export function runPgTool(program, args, url) {
   return new Promise((resolve, reject) => {
     const child = spawn(program,args,{env:pgToolEnvironment(url),stdio:'ignore',shell:false});
     const timer = setTimeout(()=>child.kill('SIGKILL'), 15*60_000);
-    child.once('error',()=>{clearTimeout(timer);reject(new Error(program+' unavailable; install a compatible PostgreSQL client.'));});
+    child.once('error',err=>{
+      clearTimeout(timer);
+      const failure=new Error(program+' unavailable; install a compatible PostgreSQL client.');
+      if(err?.code)failure.code=err.code;
+      reject(failure);
+    });
     child.once('exit',code=>{clearTimeout(timer);if(code===0)resolve();else reject(new Error(program+' failed (exit '+String(code)+'). Check the database, client version, connection and credentials.'));});
   });
 }
-export async function dumpPostgres(url,file) {
+export async function dumpPostgres(url,file,io={}) {
   if (!url) throw new Error('No active database configured.');
-  await runPgTool('pg_dump',['--format=custom','--compress=6','--no-owner','--no-privileges','--exclude-table=public.filestore_recovery_marker','--file',file],url);
+  const run=io.runPgTool??runPgTool;
+  const nodeDump=io.dumpPostgresWithNode??dumpPostgresWithNode;
+  try {
+    await run('pg_dump',['--format=custom','--compress=6','--no-owner','--no-privileges','--exclude-table=public.filestore_recovery_marker','--file',file],url);
+    return { mode: 'pg_dump' };
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return nodeDump(url, file);
+    }
+    throw error;
+  }
 }
 
 export async function requireRestoredStandby(pool) {
@@ -55,16 +71,23 @@ export async function restorePostgres(config, file, manifest) {
       WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND t.typtype IN ('e','d')
     ) AS occupied`);
     if (occupied.rows[0]?.occupied !== false) throw new Error('Standby is not empty. Restore requires a fresh database; no existing data is overwritten.');
-    const database = pgToolEnvironment(config.restoreUrl).PGDATABASE;
-    if (!/^[\w.-]+$/.test(database)) throw new Error('Restore refused: standby database name must contain only letters, digits, underscores, dots or hyphens.');
-    await runPgTool('pg_restore',['--single-transaction','--exit-on-error','--no-owner','--no-privileges','--dbname='+database,file],config.restoreUrl);
+    const format = await detectBackupFormat(file);
+    if (format === 'pg_dump') {
+      const database = pgToolEnvironment(config.restoreUrl).PGDATABASE;
+      if (!/^[\w.-]+$/.test(database)) throw new Error('Restore refused: standby database name must contain only letters, digits, underscores, dots or hyphens.');
+      await runPgTool('pg_restore',['--single-transaction','--exit-on-error','--no-owner','--no-privileges','--dbname='+database,file],config.restoreUrl);
+    } else if (format === 'node-pg') {
+      await restorePostgresWithNode(client, file);
+    } else {
+      throw new Error('Restore refused: unrecognized backup archive format.');
+    }
     const tables=await client.query("SELECT to_regclass('public.users') AS users,to_regclass('public.files') AS files,to_regclass('public.payment_transactions') AS payments,to_regclass('public.schema_migrations') AS migrations");
     if (Object.values(tables.rows[0]??{}).filter(Boolean).length!==4) throw new Error('Restore did not contain the required FileStore tables; standby activation is blocked.');
     await client.query('CREATE TABLE public.filestore_recovery_marker(backup_id TEXT PRIMARY KEY, snapshot_at TIMESTAMPTZ NOT NULL, restored_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
     await client.query('INSERT INTO public.filestore_recovery_marker(backup_id,snapshot_at) VALUES($1,$2)',[manifest.backupId,manifest.createdAt]);
   } catch(error) {
     // Only surface our known generic messages; connection errors can expose secrets.
-    if (/^(Restore refused|Configure a distinct|Another restore|Standby is not empty|pg_restore |Restore did not)/.test(error.message)) throw error;
+    if (/^(Restore refused|Configure a distinct|Another restore|Standby is not empty|pg_restore |Restore did not|Standby restore failed while applying)/.test(error.message)) throw error;
     throw new Error('Standby restore failed. Check connection, permissions and the backup; do not activate this database.');
   } finally { await client.end().catch(()=>{}); }
 }

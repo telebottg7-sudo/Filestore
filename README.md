@@ -1,6 +1,6 @@
 # FileStore — Telegram FileStore Bot Platform & Web Control Panel
 
-A full-stack **Node.js (v22+) + PostgreSQL** Telegram FileStore platform featuring a Main Bot, multi-worker Delivery Bots  Referrals, Broadcasts, URL Shorteners, Force-Sub Gates, and a Web Control Panel.
+A full-stack **Node.js (v22+) + PostgreSQL** Telegram FileStore platform featuring a Main Bot, multi-worker Delivery Bots, Referrals, Broadcasts, URL Shorteners, Force-Sub Gates, and a Web Control Panel.
 
 ---
 

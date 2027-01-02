@@ -94,13 +94,20 @@ export function registerDatabaseCommands(bot, config, service) {
     return saveChannel(ctx,readBackupChannelInput(ctx.message));
   });
   bot.on('callback_query',async(ctx,next)=>{if(allowed(ctx))pending.delete(key(ctx));return next();});
+  const safeBackupReplyError=error=>{
+    const message=String(error?.message??'');
+    return /^(Backup destination must be a private channel\.|pg_dump unavailable|pg_dump failed \(exit |Unsupported PostgreSQL backup connection option|Database backup exceeds|Database authentication failed|Database not found|Database connection failed|Database connection limit or quota|Database user lacks permission|Built-in PostgreSQL snapshot failed|Backup channel permission denied|Telegram rejected|Telegram rate limited|Telegram did not |Insufficient disk space|Temporary backup directory|No active database configured\.|Backup failed;)/.test(message)?message:'Backup failed. Check the private channel, PostgreSQL client, disk and quota.';
+  };
   const doBackup=guard(async ctx=>{
     await ack(ctx);
     const s=await service.status();
     if(!s.enabled)return ctx.reply('Open /database and choose Set backup channel first.');
     if(s.busy)return ctx.reply('A database operation is already running.');
     await ctx.reply('🔐 Preparing encrypted PostgreSQL backup. The manifest will be posted in your backup channel.');
-    void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nManifest file ID:\n'+result.manifestFileId)).catch(()=>ctx.reply('❌ Backup failed. Check the private channel, PostgreSQL client, disk and quota.')).catch(()=>{});
+    void service.backup(ctx.telegram).then(result=>{
+      const format=result.mode==='node-pg'?'\nFormat: Built-in Node PostgreSQL snapshot (pg_dump not installed)':'\nFormat: PostgreSQL custom dump (pg_dump)';
+      return ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+format+'\nManifest file ID:\n'+result.manifestFileId);
+    }).catch(error=>ctx.reply('❌ '+safeBackupReplyError(error))).catch(()=>{});
   });
   bot.command('backup',doBackup);
   bot.action('db:backup',doBackup);

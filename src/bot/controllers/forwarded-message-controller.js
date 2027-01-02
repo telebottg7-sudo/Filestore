@@ -1,13 +1,31 @@
 // Forwarded-channel and media broadcast message controller.
 export function registerForwardedMessageActions(bot, context) {
-  const { getActivePrompt, next, clearPrompt, getOwnerScope, validateStorageChannel, isOwnerAdmin, pool, saveStorageChannel, deliveryManager, pickCreatorBroadcastBot, parseBroadcastContent, showBroadcastPreview } = context;
-  // Forwarded channel message support for storage_add + media input for broadcast prompts.
+  const {
+    getActivePrompt,
+    clearPrompt,
+    getOwnerScope,
+    validateStorageChannel,
+    validateForceSubChannel,
+    generateForceSubInviteLink,
+    normalizeForceSubMode,
+    getForceSubChannelByChatId,
+    isOwnerAdmin,
+    pool,
+    saveStorageChannel,
+    saveForceSubChannel,
+    deliveryManager,
+    pickCreatorBroadcastBot,
+    parseBroadcastContent,
+    showBroadcastPreview,
+  } = context;
+
+  // Forwarded channel message support for storage_add / force_sub_add + media input for broadcast prompts.
   bot.on('message', async (ctx, next) => {
     const active = getActivePrompt(ctx.from?.id);
     if (!active) return next();
 
     const m = ctx.message;
-    if (active.action === 'storage_add') {
+    if (active.action === 'storage_add' || active.action === 'force_sub_add') {
       const forwardedChat = m.forward_origin?.type === 'channel'
         ? m.forward_origin.chat
         : (m.forward_from_chat?.type === 'channel' ? m.forward_from_chat : null);
@@ -16,9 +34,15 @@ export function registerForwardedMessageActions(bot, context) {
 
       clearPrompt(ctx.from.id);
       const ownerId = getOwnerScope(ctx);
+      const mode = active.action === 'force_sub_add'
+        ? normalizeForceSubMode(active.meta?.mode ?? 'normal')
+        : null;
+      const retryCb = active.action === 'force_sub_add'
+        ? `cc:fsub_pick:${mode}`
+        : 'cc:prompt:storage_add';
       const retryKeyboard = {
         inline_keyboard: [
-          [{ text: '↻ Try Again', callback_data: 'cc:prompt:storage_add' }],
+          [{ text: '↻ Try Again', callback_data: retryCb }],
           [
             { text: '← Back to Section', callback_data: active.back },
             { text: '🎛 Main Menu', callback_data: 'cc:home' },
@@ -32,16 +56,44 @@ export function registerForwardedMessageActions(bot, context) {
         );
       }
       try {
-        const chat = await validateStorageChannel(ctx, forwardedChat.id, { requireUserAdmin: !isOwnerAdmin(ctx) });
-        const saved = await saveStorageChannel(pool, chat, ctx.from.id, ownerId);
+        if (active.action === 'storage_add') {
+          const chat = await validateStorageChannel(ctx, forwardedChat.id, { requireUserAdmin: !isOwnerAdmin(ctx) });
+          const saved = await saveStorageChannel(pool, chat, ctx.from.id, ownerId);
+          return ctx.reply(
+            `✅ Storage Channel Connected!\n━━━━━━━━━━━━━━━━━━\n🗄 ${saved.title ?? 'Channel'}\n🆔 ID: ${saved.telegram_chat_id}\n⚡ Status: ${saved.is_enabled ? '🟢 Enabled' : '⚪ Disabled'} · 🧪 Tested OK`,
+            {
+              reply_markup: {
+                inline_keyboard: [[
+                  { text: '← Back to Section', callback_data: active.back },
+                  { text: '🎛 Main Menu', callback_data: 'cc:home' },
+                ]],
+              },
+            },
+          );
+        }
+
+        const chat = await validateForceSubChannel(ctx, forwardedChat.id, { requireUserAdmin: !isOwnerAdmin(ctx) });
+        const existing = await getForceSubChannelByChatId(pool, chat.id, ownerId).catch(() => null);
+        const joinUrl = await generateForceSubInviteLink(ctx.telegram, chat, mode, {
+          previousLink: existing?.invite_link_auto ? existing.join_url : null,
+        });
+        const saved = await saveForceSubChannel(pool, chat, joinUrl, ctx.from.id, ownerId, {
+          mode,
+          inviteLinkAuto: true,
+        });
+        const modeLabel = saved.mode === 'request' ? '📩 Request Mode (Join Request)' : '📢 Normal Mode (Direct Join)';
         return ctx.reply(
-          `✅ Storage Channel Connected!\n━━━━━━━━━━━━━━━━━━\n🗄 ${saved.title ?? 'Channel'}\n🆔 ID: ${saved.telegram_chat_id}\n⚡ Status: ${saved.is_enabled ? '🟢 Enabled' : '⚪ Disabled'} · 🧪 Tested OK`,
+          `✅ Force-Sub Channel Saved!\n━━━━━━━━━━━━━━━━━━\n📢 ${saved.title ?? 'Channel'}\n🆔 ID: ${saved.telegram_chat_id}\n🎛 Mode: ${modeLabel}\n🔗 Unique Invite Link: ${saved.join_url}`,
           {
+            disable_web_page_preview: true,
             reply_markup: {
-              inline_keyboard: [[
-                { text: '← Back to Section', callback_data: active.back },
-                { text: '🎛 Main Menu', callback_data: 'cc:home' },
-              ]],
+              inline_keyboard: [
+                [{ text: '⚙️ Channel Settings', callback_data: `cc:fsub_ch:${saved.id}` }],
+                [
+                  { text: '← Back to Section', callback_data: active.back },
+                  { text: '🎛 Main Menu', callback_data: 'cc:home' },
+                ],
+              ],
             },
           },
         );
@@ -66,7 +118,7 @@ export function registerForwardedMessageActions(bot, context) {
         botId = Number(active.meta?.botId);
         allowPlatformBot = Boolean(active.meta?.allowPlatformBot);
         const bots = await deliveryManager.list(allowPlatformBot ? null : creatorId);
-        if (!bots.some(b => Number(b.id) === botId && b.is_enabled)) throw new Error('Selected delivery bot is disabled or no longer available.');
+        if (!bots.some((b) => Number(b.id) === botId && b.is_enabled)) throw new Error('Selected delivery bot is disabled or no longer available.');
       } else {
         if (isOwnerAdmin(ctx)) throw new Error('Creator broadcasts must be sent from a creator account.');
         creatorId = Number(ctx.from.id);
