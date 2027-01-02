@@ -1,3 +1,4 @@
+import { BackupFailure } from './backup-errors.js';
 import { isAdmin } from '../bot/admin-guard.js';
 import { readBackupChannelInput } from './backup-settings.js';
 
@@ -100,7 +101,7 @@ export function registerDatabaseCommands(bot, config, service) {
     if(!s.enabled)return ctx.reply('Open /database and choose Set backup channel first.');
     if(s.busy)return ctx.reply('A database operation is already running.');
     await ctx.reply('🔐 Preparing encrypted PostgreSQL backup. The manifest will be posted in your backup channel.');
-    void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nManifest file ID:\n'+result.manifestFileId)).catch(()=>ctx.reply('❌ Backup failed. Check the private channel, PostgreSQL client, disk and quota.')).catch(()=>{});
+    void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nManifest file ID:\n'+result.manifestFileId)).catch(error=>ctx.reply('❌ Backup failed\n'+(error instanceof BackupFailure?error.message:'A backup operation could not start. Check /database and retry.'))).catch(()=>{});
   });
   bot.command('backup',doBackup);
   bot.action('db:backup',doBackup);

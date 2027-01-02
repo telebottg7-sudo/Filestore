@@ -240,9 +240,8 @@ BACKUP_DATABASE_URL=
 
 Keep any existing `TOKEN_ENCRYPTION_KEY` if explicitly configured (it decrypts saved bot tokens).
 
-Install compatible `pg_dump` and `pg_restore` executables on the host (prefer the same client and server major versions on both primary and standby; pg_dump cannot read a newer server). If your hosting buildpack lacks those
-tools, explicitly choose the optional `Dockerfile.backup` (defaults to PostgreSQL 18 clients; set build argument POSTGRES_CLIENT_MAJOR to match your database, e.g. 16 or 17).
-Prefer direct PostgreSQL URLs: `DATABASE_BACKUP_URL` for the primary and
+The default `Dockerfile` includes PostgreSQL 18 client tools (`pg_dump` and `pg_restore`). Select Docker deployment using this file rather than a Node-only buildpack when using backups. `Dockerfile.backup` remains supported. PostgreSQL clients must be compatible with the database server; use build argument POSTGRES_CLIENT_MAJOR if needed. `/database` and `/backup` report a safe diagnostic for missing tools, connection, version, quota, disk and upload failures.
+Neon pooled URLs are automatically converted to their corresponding direct hostname for dumps. Prefer direct PostgreSQL URLs: `DATABASE_BACKUP_URL` for the primary and
 `STANDBY_DATABASE_DIRECT_URL` for standby when the normal app uses pooler endpoints.
 The direct URLs must match their respective databases. When connecting to non-TLS local
 Postgres, explicitly include `sslmode=disable`.

@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat, open, writeFile, readFile, mkdir, rename, appendFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { BackupFailure, backupStageFailure } from './backup-errors.js';
 import { loadBackupConfig } from './backup-config.js';
 import { validateBackupDestination } from './backup-settings.js';
 import { encryptArchive, decryptArchive, signManifest, validateManifest, sha256, CHUNK_SIZE, MAX_BACKUP_BYTES, MAX_MANIFEST_BYTES } from './backup-crypto.js';
@@ -96,16 +97,21 @@ export function createBackupService(source=process.env,logger=console,io={}) {
     if (busy) throw new Error('A database backup or restore is already running.');
     busy=true;
     const messageIds=[];
-    let manifestPublished=false;
+    let manifestPublished=false,stage='channel';
     try {
       const chat=await telegram.getChat(config.chatId);
-      if (chat.type!=='channel' || chat.username || chat.active_usernames?.length) throw new Error('Backup destination must be a private channel.');
+      if (chat.type!=='channel' || chat.username || chat.active_usernames?.length) throw new BackupFailure('CHANNEL_NOT_PRIVATE','Backup destination must be a private Telegram channel.');
+      stage='archive';
       const result=await temporary(async dir=>{
         const archive=join(dir,'database.dump'), encrypted=join(dir,'database.enc');
         const createdAt=new Date().toISOString(), backupId=randomUUID();
+        stage='dump';
         await dump(config.backupUrl,archive);
-        if ((await stat(archive)).size+36 > MAX_BACKUP_BYTES) throw new Error('Database backup exceeds the 1 GiB encrypted archive limit.');
+        stage='archive';
+        if ((await stat(archive)).size+36 > MAX_BACKUP_BYTES) throw new BackupFailure('ARCHIVE_LIMIT','Database backup exceeds the 1 GiB encrypted archive limit.');
+        stage='encrypt';
         await encryptArchive(archive,encrypted,config.key);
+        stage='archive';
         await rm(archive,{force:true});
         const totalBytes=(await stat(encrypted)).size;
         const file=await open(encrypted,'r');
@@ -116,13 +122,16 @@ export function createBackupService(source=process.env,logger=console,io={}) {
             let offset=0;
             while(offset<size){const read=await file.read(bytes,offset,size-offset,pos+offset); if(!read.bytesRead)throw new Error('Backup archive read incomplete.');offset+=read.bytesRead;}
             const index=parts.length+1;
+            stage='upload';
             const sent=await telegram.sendDocument(config.chatId,{source:bytes,filename:'filestore-'+backupId+'-'+index+'.enc'},{caption:'FileStore encrypted backup '+backupId+' • part '+index+'/'+Math.ceil(totalBytes/CHUNK_SIZE)});
             if (sent.message_id)messageIds.push(sent.message_id);
             if (!sent.document?.file_id)throw new Error('Telegram did not return a backup file ID.');
             parts.push({fileId:sent.document.file_id,size,sha256:sha256(bytes)});
+            stage='archive';
           }
         } finally { await file.close(); }
         const manifest=signManifest({version:1,backupId,createdAt,source:config.activeDatabase,totalBytes,parts},config.key);
+        stage='manifest';
         const sent=await telegram.sendDocument(config.chatId,{source:Buffer.from(JSON.stringify(manifest)),filename:'filestore-'+backupId+'.manifest.json'},
           {caption:'✅ FileStore backup complete\nSnapshot: '+createdAt+'\nSource: '+config.activeDatabase+'\nParts: '+parts.length+'\nKeep this manifest for recovery.'});
         if(sent.message_id)messageIds.push(sent.message_id);
@@ -143,8 +152,10 @@ export function createBackupService(source=process.env,logger=console,io={}) {
       return result;
     } catch(error) {
       if(!manifestPublished)for(const id of messageIds)await telegram.deleteMessage(config.chatId,id).catch(()=>{});
-      lastError='Backup failed; check database client, quota, private channel permissions and disk space.';
-      throw new Error(lastError);
+      const failure=backupStageFailure(stage,error);
+      lastError=failure.message;
+      logger.warn?.({stage,code:failure.code,message:failure.message},'PostgreSQL backup failed');
+      throw failure;
     } finally { busy=false; }
   }
   async function restore(telegram, manifestInput) {

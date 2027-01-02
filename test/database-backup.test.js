@@ -96,3 +96,15 @@ test('bot-configured channel survives a service restart and is validated before 
     assert.equal(wrongWrites,0);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('failed backup exposes only safe stage diagnostics and status',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'fs-diag-test-'));
+  try{
+    const {pgFailure}=await import('../src/database/backup-errors.js');
+    const service=createBackupService({...source,DATABASE_BACKUP_CATALOG:join(dir,'catalog.json')},{warn(){},info(){}},{dump:async()=>{throw pgFailure('pg_dump','password authentication failed for secret','exit')}});
+    await assert.rejects(service.backup({getChat:async()=>({type:'channel'})}),/authentication failed/);
+    const status=await service.status();
+    assert.match(status.lastError,/authentication failed/);assert.doesNotMatch(status.lastError,/secret/);
+    assert.equal(status.busy,false);assert.equal(status.backups,0);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});

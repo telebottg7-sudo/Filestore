@@ -42,6 +42,16 @@ export function deriveBackupKey(token) {
   return Buffer.from(hkdfSync('sha256',Buffer.from(normalized),Buffer.from('filestore-backup-v1'),Buffer.from('postgres-archive-encryption'),32));
 }
 
+// Neon exposes a corresponding direct hostname for its pooler endpoint.
+export function directBackupUrl(raw) {
+  if(!raw)return raw;
+  const url=new URL(raw);
+  if(/^ep-[a-z0-9-]+-pooler\.[a-z0-9.-]+\.neon\.tech$/i.test(url.hostname)){
+    url.hostname=url.hostname.replace(/-pooler(?=\.)/,'');
+    return url.toString();
+  }
+  return raw;
+}
 export function loadBackupConfig(source = process.env) {
   const db = selectDatabase(source);
   const chatId = value(source, 'BACKUP_CHAT_ID');
@@ -50,8 +60,8 @@ export function loadBackupConfig(source = process.env) {
   const key = keyText ? parseBackupKey(keyText) : deriveBackupKey(getMainBotToken(source));
   const keyMode = keyText ? 'configured' : key ? 'bot-token' : null;
   if (chatId && !key) throw new Error('A valid main bot token or BACKUP_ENCRYPTION_KEY is required for Telegram backup.');
-  const backupUrl = (db.activeDatabase === 'standby' ? value(source, 'STANDBY_DATABASE_DIRECT_URL') : value(source, 'DATABASE_BACKUP_URL')) || db.databaseUrl;
-  const restoreUrl = value(source, 'STANDBY_DATABASE_DIRECT_URL') || db.standbyUrl;
+  const backupUrl = (db.activeDatabase === 'standby' ? value(source, 'STANDBY_DATABASE_DIRECT_URL') : value(source, 'DATABASE_BACKUP_URL')) || directBackupUrl(db.databaseUrl);
+  const restoreUrl = value(source, 'STANDBY_DATABASE_DIRECT_URL') || directBackupUrl(db.standbyUrl);
   if (backupUrl && db.databaseUrl && databaseIdentity(backupUrl) !== databaseIdentity(db.databaseUrl)) throw new Error('Backup URL does not match the active database.');
   if (restoreUrl && (!db.standbyUrl || databaseIdentity(restoreUrl) !== databaseIdentity(db.standbyUrl))) throw new Error('Standby direct URL does not match the configured backup database.');
   const configuredHours = Number(value(source, 'DATABASE_BACKUP_INTERVAL_HOURS') || 24);

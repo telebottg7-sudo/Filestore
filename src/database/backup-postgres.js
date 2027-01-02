@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import pg from 'pg';
+import { BackupFailure, pgFailure } from './backup-errors.js';
 import { databaseIdentity } from './backup-config.js';
 
 // DSN goes in the child environment (not argv/logs); never forward stderr, which
@@ -11,17 +12,21 @@ export function pgToolEnvironment(raw) {
   Object.assign(env,{PGHOST:url.hostname.replace(/^\[|\]$/g,''),PGPORT:url.port || '5432',PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGDATABASE:decodeURIComponent(url.pathname.slice(1)),PGCONNECT_TIMEOUT:'15',PGSSLMODE:'require'});
   const options={sslmode:'PGSSLMODE',channel_binding:'PGCHANNELBINDING',sslrootcert:'PGSSLROOTCERT',sslcert:'PGSSLCERT',sslkey:'PGSSLKEY',options:'PGOPTIONS',application_name:'PGAPPNAME',target_session_attrs:'PGTARGETSESSIONATTRS',connect_timeout:'PGCONNECT_TIMEOUT'};
   for (const [k,v] of url.searchParams) {
-    if (!Object.hasOwn(options,k)) throw new Error('Unsupported PostgreSQL backup connection option: use a direct database URL.');
+    if (!Object.hasOwn(options,k)) throw new BackupFailure('DATABASE_URL_OPTION','Unsupported PostgreSQL backup connection option. Use a direct PostgreSQL URL.');
     env[options[k]]=v;
   }
   return env;
 }
 export function runPgTool(program, args, url) {
   return new Promise((resolve, reject) => {
-    const child = spawn(program,args,{env:pgToolEnvironment(url),stdio:'ignore',shell:false});
-    const timer = setTimeout(()=>child.kill('SIGKILL'), 15*60_000);
-    child.once('error',()=>{clearTimeout(timer);reject(new Error(program+' unavailable; install a compatible PostgreSQL client.'));});
-    child.once('exit',code=>{clearTimeout(timer);if(code===0)resolve();else reject(new Error(program+' failed (exit '+String(code)+'). Check the database, client version, connection and credentials.'));});
+    const child = spawn(program,args,{env:pgToolEnvironment(url),stdio:['ignore','ignore','pipe'],shell:false});
+    // Consume the complete stream to avoid blocking the child; retain only
+    // a bounded prefix for classification, never return or log the raw text.
+    let stderr='',timedOut=false;
+    child.stderr.on('data',chunk=>{if(stderr.length<16384)stderr+=(chunk.toString()).slice(0,16384-stderr.length);});
+    const timer = setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},15*60_000);
+    child.once('error',()=>{clearTimeout(timer);reject(pgFailure(program,'','missing'));});
+    child.once('close',code=>{clearTimeout(timer);if(code===0&&!timedOut)resolve();else reject(pgFailure(program,stderr,timedOut?'timeout':'exit'));});
   });
 }
 export async function dumpPostgres(url,file) {
