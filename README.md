@@ -44,19 +44,39 @@ Use an external free PostgreSQL database instead of ephemeral container storage 
 
 ## Environment Variables
 
-Copy `.env.example` to `.env` for local development, or add these variables in your hosting provider's dashboard:
+Copy `.env.example` to `.env` or add these four fields in your hosting dashboard:
 
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `MAIN_BOT_TOKEN` | **Yes** | — | Main Bot token from `@BotFather` |
-| `DATABASE_URL` | **Yes** | — | PostgreSQL connection string (`postgresql://user:pass@host:5432/db?sslmode=require`) |
-| `ADMIN_IDS` | **Yes** | — | Comma-separated numeric Telegram User IDs of platform owners (e.g. `123456789`) |
-| `DELIVERY_BOT_TOKEN` | Optional | `""` | Default Delivery Bot token from `@BotFather` (additional delivery bots can be added from the panel) |
-| `TOKEN_ENCRYPTION_KEY` | Recommended | Auto-generated in DB | 64-character hex string (32 bytes) used to encrypt stored delivery bot tokens. Base64-encoded 32-byte keys are also accepted for compatibility. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
-| `FILESTORE_PORT` | Optional | `3000` | HTTP port for the Web Control Panel & `/health` endpoint. **Set this to match your host's exposed port** (e.g. `8000` on Koyeb or `10000` on Render) |
-| `APP_URL` | Optional | `""` | Public HTTPS URL of your Web Control Panel (e.g. `https://your-app.koyeb.app`) |
-| `NODE_ENV` | Optional | `development` | Set to `production` when deployed |
-| `LOG_LEVEL` | Optional | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, or `silent` |
+```env
+BOT_TOKEN=
+OWNER_ID=
+DATABASE_URL=
+BACKUP_DATABASE_URL=
+```
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `BOT_TOKEN` | Yes | Main Bot token from @BotFather |
+| `OWNER_ID` | Yes | Your numeric Telegram user ID (or comma-separated owner IDs) |
+| `DATABASE_URL` | Yes | Primary PostgreSQL database URL |
+| `BACKUP_DATABASE_URL` | Recommended | Separate PostgreSQL standby URL, such as Supabase. Leave blank if you do not use standby. |
+
+The main database is used by default. A standby URL does **not** replicate data or enable automatic failover; restore a verified snapshot before activating it. Encrypted Telegram backups are optional and require a private backup channel and an independent encryption key (see recovery below).
+
+Existing deployments can keep `MAIN_BOT_TOKEN`, `ADMIN_IDS`, and `STANDBY_DATABASE_URL`. Those names take precedence over the corresponding simplified names if both are set. `DATABASE_BACKUP_URL` remains an optional **primary direct** dump URL; it is not the standby.
+
+### Advanced (optional)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DELIVERY_BOT_TOKEN` | Empty | Add delivery bots from the control panel instead |
+| `TOKEN_ENCRYPTION_KEY` | Auto-generated in database | Preserve this variable if already configured; changing it can prevent decryption of saved bot tokens |
+| `FILESTORE_PORT` | Host `PORT` or 3000 | Override the HTTP port only if needed |
+| `APP_URL` | Empty | Public web-panel URL for bot shortcuts |
+| `NODE_ENV` | development | Set to production if needed |
+| `LOG_LEVEL` | info | Logging level |
+| `DATABASE_ECO_MODE` | true | Reduce idle PostgreSQL activity |
+| `DATABASE_ECO_INTERVAL_MINUTES` | 30 | Idle maintenance interval |
+| `RUNTIME_SQLITE_PATH` | ./data/filestore-runtime.sqlite | Runtime SQLite location |
 
 ---
 
@@ -74,15 +94,9 @@ Copy `.env.example` to `.env` for local development, or add these variables in y
    - **Start Command**: `npm start`
    - **Instance Count**: `1` (do not enable horizontal autoscaling).
    - **Health Check Path**: `/health`
-4. **Configure Environment Variables** in the host dashboard:
-   - `NODE_ENV=production`
-   - `MAIN_BOT_TOKEN=<your_main_bot_token>`
-   - `DELIVERY_BOT_TOKEN=<your_delivery_bot_token>`
-   - `ADMIN_IDS=<your_telegram_numeric_id>`
-   - `DATABASE_URL=<your_neon_postgresql_url>`
-   - `TOKEN_ENCRYPTION_KEY=<64_char_hex_key>` (or base64-encoded 32-byte key)
-   - `FILESTORE_PORT=8000` (on Koyeb) or `FILESTORE_PORT=10000` (on Render) — match the port configured in your host's service settings.
-   - `APP_URL=https://<your-deployed-domain>`
+4. **Configure the four variables** from `.env.example`: `BOT_TOKEN`, `OWNER_ID`, `DATABASE_URL`, and `BACKUP_DATABASE_URL` (optional standby).
+   - Set `FILESTORE_PORT` only if your hosting platform does not provide `PORT` and expects a port other than 3000.
+   - Preserve any existing encryption key; `APP_URL` is optional for bot shortcuts.
 5. **Deploy & Verify**:
    - Database migrations run automatically on first startup.
    - Visit `https://<your-deployed-domain>/health` and verify:
@@ -115,7 +129,7 @@ Copy `.env.example` to `.env` for local development, or add these variables in y
    cp .env.example .env
    nano .env
    ```
-   Fill in `MAIN_BOT_TOKEN`, `DELIVERY_BOT_TOKEN`, `ADMIN_IDS`, `DATABASE_URL` (either a local PostgreSQL instance or free Neon DB), `TOKEN_ENCRYPTION_KEY`, `NODE_ENV=production`, and `FILESTORE_PORT=3000`.
+   Fill in `BOT_TOKEN`, `OWNER_ID`, `DATABASE_URL`, and optionally `BACKUP_DATABASE_URL`. The HTTP port defaults to 3000.
 4. **Start 24/7 with PM2**:
    ```bash
    pm2 start src/index.js --name filestore
@@ -203,7 +217,7 @@ DATABASE_ACTIVE=primary
 BACKUP_CHAT_ID=-1001234567890
 BACKUP_ENCRYPTION_KEY=<64 hexadecimal characters>
 DATABASE_BACKUP_INTERVAL_HOURS=24
-STANDBY_DATABASE_URL=postgresql://.../neondb?sslmode=require
+BACKUP_DATABASE_URL=postgresql://.../neondb?sslmode=require
 ```
 
 Generate the separate backup key using
@@ -232,7 +246,7 @@ Owner-only private chat commands: `/database`, `/dbstatus`, `/backup`,
 `/restore` (reply to the manifest to inspect), `/restore CONFIRM` (reply to the same
 manifest to restore into a fresh standby), `/dbswitch` (manual activation instructions).
 These commands run without querying the primary for authorization; platform owners are
-defined by ADMIN_IDS. The running bot is not guaranteed to start if the active DB is down.
+defined by OWNER_ID (or legacy ADMIN_IDS). The running bot is not guaranteed to start if the active DB is down.
 
 Recovery also works without a running bot. Download the manifest JSON from Telegram, or
 save its Telegram file ID from the /backup result. Stop any FileStore app that might be

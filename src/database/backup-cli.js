@@ -2,14 +2,16 @@ import 'dotenv/config';
 import { readFile, stat } from 'node:fs/promises';
 import { Telegraf } from 'telegraf';
 import { createBackupService } from './backup-service.js';
+import { getMainBotToken } from '../config/env-names.js';
+import { normalizeSecret } from '../utils/validation.js';
 import { MAX_MANIFEST_BYTES } from './backup-crypto.js';
 
 async function main(){
   const [command,source,confirmation]=process.argv.slice(2);
   const service=createBackupService(process.env,{info(){},warn(){}});
   if(command==='status'){console.log(JSON.stringify(await service.status(),null,2));return;}
-  const token=String(process.env.MAIN_BOT_TOKEN??'').trim();
-  if(!token)throw new Error('MAIN_BOT_TOKEN is required.');
+  const token=normalizeSecret(getMainBotToken(process.env));
+  if(!token)throw new Error('BOT_TOKEN (or MAIN_BOT_TOKEN) is required.');
   const telegram=new Telegraf(token).telegram;
   if(command==='backup'){
     const result=await service.backup(telegram);

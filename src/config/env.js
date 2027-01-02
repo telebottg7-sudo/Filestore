@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { selectDatabase } from '../database/backup-config.js';
+import { getMainBotToken, getOwnerIds, getHttpPort } from './env-names.js';
 import { normalizeSecret } from '../utils/validation.js';
 
 const envSchema = z.object({
@@ -26,7 +27,7 @@ function parseAdminIds(value) {
 
 export function loadConfig(source = process.env) {
   const selected = selectDatabase(source);
-  const result = envSchema.safeParse({ ...source, DATABASE_URL: selected.databaseUrl });
+  const result = envSchema.safeParse({ ...source, MAIN_BOT_TOKEN: getMainBotToken(source), ADMIN_IDS: getOwnerIds(source), DATABASE_URL: selected.databaseUrl });
   if (!result.success) {
     const details = result.error.issues.map((issue) => `- ${issue.path.join('.') || 'config'}: ${issue.message}`).join('\n');
     throw new Error(`Invalid FileStore configuration:\n${details}`);
@@ -65,7 +66,7 @@ export function loadDatabaseConfig(source = process.env) {
 }
 
 export function loadRuntimeConfig(source = process.env) {
-  const port = Number(source.FILESTORE_PORT) || 3000;
+  const port = getHttpPort(source);
   const ecoMode = !['false','0','off'].includes(String(source.DATABASE_ECO_MODE ?? 'true').toLowerCase().trim());
   const ecoMaintenanceMinutes = Math.max(10, Math.min(120, Number(source.DATABASE_ECO_INTERVAL_MINUTES) || 30));
   const runtimeSqlitePath = String(source.RUNTIME_SQLITE_PATH ?? './data/filestore-runtime.sqlite').trim();
@@ -74,17 +75,17 @@ export function loadRuntimeConfig(source = process.env) {
     const strict = loadConfig(source);
     return Object.freeze({ ...strict, port, appUrl, ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath, previewMode: false, missingEnv: Object.freeze([]) });
   } catch {
-    const mainBotToken = normalizeSecret(source.MAIN_BOT_TOKEN);
+    const mainBotToken = normalizeSecret(getMainBotToken(source));
     let selected = { databaseUrl:'', activeDatabase:'invalid' };
     try { selected = selectDatabase(source); } catch {}
     const missingEnv = [];
     if (!mainBotToken) missingEnv.push('MAIN_BOT_TOKEN');
     if (!selected.databaseUrl) missingEnv.push(selected.activeDatabase==='standby'?'STANDBY_DATABASE_URL':'DATABASE_URL');
-    if (!String(source.ADMIN_IDS ?? '').trim()) missingEnv.push('ADMIN_IDS');
+    if (!getOwnerIds(source)) missingEnv.push('ADMIN_IDS');
     const nodeEnv = ['development', 'test', 'production'].includes(source.NODE_ENV) ? source.NODE_ENV : 'development';
     const logLevel = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'].includes(source.LOG_LEVEL) ? source.LOG_LEVEL : 'info';
     let adminIds = [];
-    try { adminIds = parseAdminIds(String(source.ADMIN_IDS ?? '').trim()); } catch {}
+    try { adminIds = parseAdminIds(getOwnerIds(source)); } catch {}
     return Object.freeze({
       nodeEnv,
       logLevel,

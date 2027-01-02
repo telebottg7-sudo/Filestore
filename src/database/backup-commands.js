@@ -45,6 +45,6 @@ export function registerDatabaseCommands(bot, config, service) {
   }));
   bot.command('dbswitch',guard(async ctx=>{
     const s=await service.status();
-    return ctx.reply('🛠️ STANDBY ACTIVATION\n\nCurrent: '+s.active+'\n1. Restore an authenticated snapshot to a fresh STANDBY_DATABASE_URL.\n2. Stop the current FileStore deployment.\n3. Set DATABASE_ACTIVE=standby in hosting environment variables and restart.\n4. Verify health and reconcile any missing payments/deliveries.\n\nNo live or automatic switch is performed. Startup refuses a standby without a completed recovery marker. Do not switch back to the old primary without reconciliation.');
+    return ctx.reply('🛠️ STANDBY ACTIVATION\n\nCurrent: '+s.active+'\n1. Restore an authenticated snapshot to a fresh BACKUP_DATABASE_URL (or STANDBY_DATABASE_URL).\n2. Stop the current FileStore deployment.\n3. Set DATABASE_ACTIVE=standby in hosting environment variables and restart.\n4. Verify health and reconcile any missing payments/deliveries.\n\nNo live or automatic switch is performed. Startup refuses a standby without a completed recovery marker. Do not switch back to the old primary without reconciliation.');
   }));
 }

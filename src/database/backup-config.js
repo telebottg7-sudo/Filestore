@@ -15,12 +15,12 @@ export function selectDatabase(source = process.env) {
   const activeDatabase = (value(source, 'DATABASE_ACTIVE') || 'primary').toLowerCase();
   if (!['primary', 'standby'].includes(activeDatabase)) throw new Error('DATABASE_ACTIVE must be primary or standby.');
   const primaryUrl = value(source, 'DATABASE_URL');
-  const standbyUrl = value(source, 'STANDBY_DATABASE_URL');
+  const standbyUrl = value(source, 'STANDBY_DATABASE_URL') || value(source, 'BACKUP_DATABASE_URL');
   if (standbyUrl && primaryUrl && databaseIdentity(primaryUrl) === databaseIdentity(standbyUrl)) {
     throw new Error('Primary and standby databases must be different.');
   }
   const databaseUrl = activeDatabase === 'standby' ? standbyUrl : primaryUrl;
-  if (activeDatabase === 'standby' && !databaseUrl) throw new Error('STANDBY_DATABASE_URL is required in standby mode.');
+  if (activeDatabase === 'standby' && !databaseUrl) throw new Error('BACKUP_DATABASE_URL (or STANDBY_DATABASE_URL) is required in standby mode.');
   return { activeDatabase, databaseUrl, primaryUrl, standbyUrl };
 }
 
@@ -40,7 +40,7 @@ export function loadBackupConfig(source = process.env) {
   const backupUrl = (db.activeDatabase === 'standby' ? value(source, 'STANDBY_DATABASE_DIRECT_URL') : value(source, 'DATABASE_BACKUP_URL')) || db.databaseUrl;
   const restoreUrl = value(source, 'STANDBY_DATABASE_DIRECT_URL') || db.standbyUrl;
   if (backupUrl && db.databaseUrl && databaseIdentity(backupUrl) !== databaseIdentity(db.databaseUrl)) throw new Error('Backup URL does not match the active database.');
-  if (restoreUrl && (!db.standbyUrl || databaseIdentity(restoreUrl) !== databaseIdentity(db.standbyUrl))) throw new Error('Standby direct URL does not match STANDBY_DATABASE_URL.');
+  if (restoreUrl && (!db.standbyUrl || databaseIdentity(restoreUrl) !== databaseIdentity(db.standbyUrl))) throw new Error('Standby direct URL does not match the configured backup database.');
   const configuredHours = Number(value(source, 'DATABASE_BACKUP_INTERVAL_HOURS') || 24);
   if (!Number.isInteger(configuredHours) || configuredHours < 1 || configuredHours > 168) throw new Error('DATABASE_BACKUP_INTERVAL_HOURS must be an integer from 1 to 168.');
   return { ...db, enabled: Boolean(chatId && key), chatId, key, backupUrl, restoreUrl,
