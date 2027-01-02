@@ -73,3 +73,26 @@ test('standby startup fails closed without restored tables and marker',async()=>
   await assert.rejects(requireRestoredStandby({query:async()=>({rows:[{marker:null}]})}),/not restored/);
   await requireRestoredStandby({query:async sql=>({rows:[sql.includes('to_regclass')?{marker:'m',users:'u',payments:'p',migrations:'s'}:{backup_id:'backup'}]})});
 });
+
+test('bot-configured channel survives a service restart and is validated before save',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'fs-settings-test-'));
+  try {
+    const token='123456789:abcdefghijklmnopqrstuvwxyzABCDEFG';
+    const channel='-1001234567890';let saved,wrongWrites=0;
+    const settings={read:async()=>saved,save:async(id,user)=>{assert.equal(user,42);saved=id}};
+    const env={BOT_TOKEN:token,DATABASE_URL:primary,BACKUP_DATABASE_URL:standby,DATABASE_BACKUP_CATALOG:join(dir,'catalog.json')};
+    const telegram={getChat:async()=>({type:'channel',title:'Backup'}),getMe:async()=>({id:12}),getChatMember:async(_,id)=>id===12?{status:'administrator',can_post_messages:true}:{status:'creator'}};
+    const service=createBackupService(env,{info(){},warn(){}},{settings,dump:async()=>{wrongWrites++}});
+    await service.initialize();
+    await assert.rejects(service.setChannel({...telegram,getChat:async()=>({type:'channel',username:'public'})},channel,42),/private/);
+    assert.equal(saved,undefined);
+    await service.setChannel(telegram,channel,42);
+    service.stop();
+    assert.equal(saved,channel);
+    const restarted=createBackupService(env,{info(){},warn(){}},{settings});
+    await restarted.initialize();
+    const status=await restarted.status();
+    assert.equal(status.chatId,channel);assert.equal(status.enabled,true);assert.equal(status.keyMode,'bot-token');
+    assert.equal(wrongWrites,0);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});

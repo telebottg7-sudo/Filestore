@@ -586,6 +586,9 @@ export function buildMainMenuKeyboard() {
         { text: '🌐 All Delivery Bots', callback_data: 'cc:all_bots:0' },
       ],
       [
+        { text: '🗄 Database Backup', callback_data: 'db:menu' },
+      ],
+      [
         { text: '📁 Indexed Files', callback_data: 'cc:files:0' },
         { text: '↻ Refresh Overview', callback_data: 'cc:home' },
       ],

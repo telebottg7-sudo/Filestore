@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import { readFile, stat } from 'node:fs/promises';
+import pg from 'pg';
+import { selectDatabase } from './backup-config.js';
+import { createBackupSettingsStore } from './backup-settings.js';
 import { Telegraf } from 'telegraf';
 import { createBackupService } from './backup-service.js';
 import { getMainBotToken } from '../config/env-names.js';
@@ -8,7 +11,24 @@ import { MAX_MANIFEST_BYTES } from './backup-crypto.js';
 
 async function main(){
   const [command,source,confirmation]=process.argv.slice(2);
-  const service=createBackupService(process.env,{info(){},warn(){}});
+  // Only backup/status read the live destination. Manifest recovery remains
+  // independent of an unavailable primary.
+  const logger={info(){},warn(){}};
+  let service;
+  if(command==='backup'||command==='status'){
+    const {databaseUrl}=selectDatabase(process.env);
+    if(databaseUrl){
+      const client=new pg.Client({connectionString:databaseUrl,connectionTimeoutMillis:10000});
+      const settings=createBackupSettingsStore(client);
+      service=createBackupService(process.env,logger,{settings});
+      try{await client.connect();await service.initialize();}
+      catch{
+        if(command==='backup')throw new Error('Cannot read saved backup channel.');
+        service=createBackupService(process.env,logger);
+      }finally{await client.end().catch(()=>{});}
+    }
+  }
+  service??=createBackupService(process.env,logger);
   if(command==='status'){console.log(JSON.stringify(await service.status(),null,2));return;}
   const token=normalizeSecret(getMainBotToken(process.env));
   if(!token)throw new Error('BOT_TOKEN (or MAIN_BOT_TOKEN) is required.');

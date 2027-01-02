@@ -14,7 +14,7 @@ export async function handleDatabaseCenterRoutes({req,res,method,pathname,state,
   if(method==='POST'&&pathname===base+'/backup'){
     if(!service||!state.notifyTelegram)return reply(503,{error:'Backup service is not running.'});
     const status=await service.status();
-    if(!status.enabled)return reply(400,{error:'Set backup channel and encryption key in deployment settings.'});
+    if(!status.enabled)return reply(400,{error:'Set a private backup channel using /database in the main bot.'});
     if(status.busy)return reply(409,{error:'A database operation is already running.'});
     void service.backup(state.notifyTelegram).catch(()=>{});
     return reply(202,{ok:true});

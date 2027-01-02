@@ -1,3 +1,7 @@
+import { hkdfSync } from 'node:crypto';
+import { getMainBotToken } from '../config/env-names.js';
+import { normalizeSecret } from '../utils/validation.js';
+
 const value = (source, key) => String(source[key] ?? '').trim();
 
 export function databaseIdentity(raw) {
@@ -30,20 +34,29 @@ export function parseBackupKey(raw) {
   return Buffer.from(key, 'hex');
 }
 
+// A stable, domain-separated key for four-field deployments. A separately
+// configured backup key always wins, preserving existing manifests.
+export function deriveBackupKey(token) {
+  const normalized=normalizeSecret(token);
+  if(!/^\d{5,16}:[A-Za-z0-9_-]{20,}$/.test(normalized))return null;
+  return Buffer.from(hkdfSync('sha256',Buffer.from(normalized),Buffer.from('filestore-backup-v1'),Buffer.from('postgres-archive-encryption'),32));
+}
+
 export function loadBackupConfig(source = process.env) {
   const db = selectDatabase(source);
   const chatId = value(source, 'BACKUP_CHAT_ID');
   const keyText = value(source, 'BACKUP_ENCRYPTION_KEY');
   if (chatId && !/^-100\d+$/.test(chatId)) throw new Error('BACKUP_CHAT_ID must be a private Telegram channel ID.');
-  const key = keyText ? parseBackupKey(keyText) : null;
-  if (chatId && !key) throw new Error('BACKUP_ENCRYPTION_KEY is required for Telegram backup.');
+  const key = keyText ? parseBackupKey(keyText) : deriveBackupKey(getMainBotToken(source));
+  const keyMode = keyText ? 'configured' : key ? 'bot-token' : null;
+  if (chatId && !key) throw new Error('A valid main bot token or BACKUP_ENCRYPTION_KEY is required for Telegram backup.');
   const backupUrl = (db.activeDatabase === 'standby' ? value(source, 'STANDBY_DATABASE_DIRECT_URL') : value(source, 'DATABASE_BACKUP_URL')) || db.databaseUrl;
   const restoreUrl = value(source, 'STANDBY_DATABASE_DIRECT_URL') || db.standbyUrl;
   if (backupUrl && db.databaseUrl && databaseIdentity(backupUrl) !== databaseIdentity(db.databaseUrl)) throw new Error('Backup URL does not match the active database.');
   if (restoreUrl && (!db.standbyUrl || databaseIdentity(restoreUrl) !== databaseIdentity(db.standbyUrl))) throw new Error('Standby direct URL does not match the configured backup database.');
   const configuredHours = Number(value(source, 'DATABASE_BACKUP_INTERVAL_HOURS') || 24);
   if (!Number.isInteger(configuredHours) || configuredHours < 1 || configuredHours > 168) throw new Error('DATABASE_BACKUP_INTERVAL_HOURS must be an integer from 1 to 168.');
-  return { ...db, enabled: Boolean(chatId && key), chatId, key, backupUrl, restoreUrl,
+  return { ...db, enabled: Boolean(chatId && key), chatId, key, keyMode, backupUrl, restoreUrl,
     intervalMs: configuredHours * 3_600_000,
     catalogPath: value(source, 'DATABASE_BACKUP_CATALOG') || './data/database-backups.json',
   };

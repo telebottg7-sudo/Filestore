@@ -2,6 +2,7 @@ import { loadRuntimeConfig } from './config/env.js';
 import { createLogger } from './logger.js';
 import { createDatabasePool, activateMockDatabasePool, closeDatabasePool } from './database/pool.js';
 import { runMigrations } from './database/migrate.js';
+import { createBackupSettingsStore } from './database/backup-settings.js';
 import { createBackupService } from './database/backup-service.js';
 import { requireRestoredStandby } from './database/backup-postgres.js';
 import { resolveTokenEncryptionKey } from './security/token-encryption.js';
@@ -89,7 +90,8 @@ async function main() {
     try {
       deliveryManager = createDeliveryBotManager(effectiveConfig, logger, pool);
       checkpointCleanupWorker = startCheckpointSessionCleanup(pool, logger);
-      backupService = createBackupService(process.env, logger);
+      backupService = createBackupService(process.env, logger, { settings:createBackupSettingsStore(pool) });
+      await backupService.initialize();
       runtimeState.backupService = backupService;
       mainBot = createMainBot({ ...effectiveConfig, deliveryManager, backupService }, logger, pool);
       effectiveConfig.notifyTelegram = mainBot.telegram;

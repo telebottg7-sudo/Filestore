@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { loadBackupConfig } from './backup-config.js';
+import { validateBackupDestination } from './backup-settings.js';
 import { encryptArchive, decryptArchive, signManifest, validateManifest, sha256, CHUNK_SIZE, MAX_BACKUP_BYTES, MAX_MANIFEST_BYTES } from './backup-crypto.js';
 import { dumpPostgres, restorePostgres } from './backup-postgres.js';
 
@@ -42,15 +43,56 @@ async function downloadFile(telegram,fileId,limit) {
 export function createBackupService(source=process.env,logger=console,io={}) {
   let config, invalid=false, busy=false, timer, stopped=true, lastError=null, lastSuccess=null, lastRestore=null, lastRestoreError=null;
   try { config=loadBackupConfig(source); } catch { invalid=true; logger.warn?.('Database backup configuration invalid; check backup environment variables.'); }
+  const settings=io.settings;
+  let setupReadFailed=false;
+  async function initialize() {
+    if(!settings)return;
+    try {
+      const saved=await settings.read();
+      if(saved!==undefined)config=loadBackupConfig({...source,BACKUP_CHAT_ID:saved});
+      invalid=!config;
+      setupReadFailed=false;
+    } catch {
+      // If persisted settings cannot be read, never guess a destination or
+      // accidentally use a stale environment channel for an automatic upload.
+      setupReadFailed=true;
+      invalid=true;
+      if(config)config={...config,enabled:false};
+      logger.warn?.('Database backup settings unavailable; configure the channel again.');
+    }
+  }
+  async function setChannel(telegram,chatId,ownerId) {
+    if(!settings)throw new Error('Backup settings storage is unavailable.');
+    if(busy)throw new Error('A database operation is already running.');
+    busy=true;
+    let result;
+    try {
+      result=await validateBackupDestination(telegram,chatId,ownerId);
+      const nextConfig=loadBackupConfig({...source,BACKUP_CHAT_ID:result.chatId});
+      if(!nextConfig.enabled)throw new Error('Backup encryption is unavailable.');
+      await settings.save(result.chatId,ownerId);
+      stop();
+      const changed=config?.chatId!==result.chatId;
+      config=nextConfig;
+      invalid=false;setupReadFailed=false;
+      if(changed){lastSuccess=null;lastError=null;}
+    } finally {busy=false;}
+    start(telegram);
+    return result;
+  }
+  async function testChannel(telegram,ownerId) {
+    if(!config?.chatId||setupReadFailed)throw new Error('Set a backup channel first.');
+    return validateBackupDestination(telegram,config.chatId,ownerId);
+  }
   const dump=io.dump??dumpPostgres, restoreDb=io.restore??restorePostgres, download=io.download??downloadFile;
   async function catalog() { return config ? readCatalog(config.catalogPath) : []; }
   async function status() {
-    const recent=await catalog();
-    return {enabled:config?.enabled===true, invalid, busy, active:config?.activeDatabase??'unknown', standbyConfigured:Boolean(config?.standbyUrl),
+    const recent=(await catalog()).filter(r=>r.chatId===config?.chatId);
+    return {chatId:config?.chatId||null,keyMode:config?.keyMode??null,enabled:config?.enabled===true, invalid, busy, active:config?.activeDatabase??'unknown', standbyConfigured:Boolean(config?.standbyUrl),
       lastSuccess:lastSuccess??recent[0]?.createdAt??null,lastError, intervalHours:config?config.intervalMs/3600000:null, backups:recent.length,lastRestore,lastRestoreError,history:recent.slice(0,5).map(r=>({createdAt:r.createdAt,source:r.source,totalBytes:r.totalBytes,parts:r.parts,manifestFileId:r.manifestFileId}))};
   }
   async function backup(telegram) {
-    if (!config?.enabled) throw new Error('Backup is not configured. Set BACKUP_CHAT_ID and BACKUP_ENCRYPTION_KEY.');
+    if (!config?.enabled) throw new Error('Backup is not configured. Open /database to set the private backup channel.');
     if (busy) throw new Error('A database backup or restore is already running.');
     busy=true;
     const messageIds=[];
@@ -133,7 +175,7 @@ export function createBackupService(source=process.env,logger=console,io={}) {
     if(!/^[A-Za-z0-9_-]{1,1024}$/.test(fileId??''))throw new Error('Invalid Telegram manifest file ID.');
     const bytes=await download(telegram,fileId,MAX_MANIFEST_BYTES);
     const data=JSON.parse(bytes.toString('utf8'));
-    if(!config?.key)throw new Error('Configure BACKUP_ENCRYPTION_KEY first.');
+    if(!config?.key)throw new Error('Backup encryption key unavailable. Preserve the original key or bot token.');
     validateManifest(data,config.key);
     return data;
   }
@@ -146,5 +188,6 @@ export function createBackupService(source=process.env,logger=console,io={}) {
     // First run provides a recovery point immediately if one is not already known.
     void catalog().then(entries=>{if(!stopped&&(!entries[0]||entries[0].chatId!==config.chatId||entries[0].source!==config.activeDatabase||Date.now()-Date.parse(entries[0].createdAt)>=config.intervalMs))void tick();});
   }
-  return {status,backup,restore,readManifest,start,stop(){stopped=true;clearTimeout(timer);}};
+  function stop(){stopped=true;clearTimeout(timer);}
+  return {status,backup,restore,readManifest,start,stop,initialize,setChannel,testChannel};
 }

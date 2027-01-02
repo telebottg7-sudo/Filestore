@@ -60,7 +60,7 @@ BACKUP_DATABASE_URL=
 | `DATABASE_URL` | Yes | Primary PostgreSQL database URL |
 | `BACKUP_DATABASE_URL` | Recommended | Separate PostgreSQL standby URL, such as Supabase. Leave blank if you do not use standby. |
 
-The main database is used by default. A standby URL does **not** replicate data or enable automatic failover; restore a verified snapshot before activating it. Encrypted Telegram backups are optional and require a private backup channel and an independent encryption key (see recovery below).
+The main database is used by default. A standby URL does **not** replicate data or enable automatic failover; restore a verified snapshot before activating it. Encrypted Telegram backups are optional. Set the private backup channel from the main bot using /database; an independent backup encryption key is optional but recommended (see recovery below).
 
 Existing deployments can keep `MAIN_BOT_TOKEN`, `ADMIN_IDS`, and `STANDBY_DATABASE_URL`. Those names take precedence over the corresponding simplified names if both are set. `DATABASE_BACKUP_URL` remains an optional **primary direct** dump URL; it is not the standby.
 
@@ -209,22 +209,36 @@ traffic, pending work, maintenance activity and compute sizing; no fixed savings
 
 ## PostgreSQL disaster recovery (Telegram backup + standby)
 
-Backups are opt-in. Add the existing Main Bot as an administrator of a **private** Telegram
-channel with permission to post documents (and optionally delete messages). Configure:
+Backups are opt-in. Open **/database → Set backup channel** in the main bot's private chat.
+Create a private channel, add the main bot as an administrator with Post Messages permission,
+then forward a channel post to the bot or send the numeric `-100...` channel ID.
+The bot checks that both the configuring owner and the bot have the required channel access.
+Delete Messages permission is recommended for retention cleanup.
+The selected channel is persisted in PostgreSQL settings, takes precedence over `BACKUP_CHAT_ID`,
+and takes effect without a redeploy. Use **Test channel**, **Backup now**, or **Refresh** in the same panel.
+
+With the four-field configuration the backup archive key is derived from the original main bot
+token using domain-separated HKDF-SHA256. Backups remain encrypted; however, compromise of
+that token also compromises its derived backup key. Keep the original bot token securely for recovery.
+An explicitly configured independent `BACKUP_ENCRYPTION_KEY` (64 hexadecimal characters)
+always takes precedence, including for existing backups; preserve it unchanged.
+If you rotate the bot token or replace the key, old snapshots need the original key/token to decrypt.
+Do not post encryption keys, bot tokens or database URLs to Telegram or commit them to GitHub.
+For recovery after a bot-token rotation, derive the original key offline using
+the exported `deriveBackupKey` function in `src/database/backup-config.js` with the original token,
+and set that hex key as `BACKUP_ENCRYPTION_KEY` on the recovery host.
+
+Optional advanced environment overrides:
 
 ```env
 DATABASE_ACTIVE=primary
-BACKUP_CHAT_ID=-1001234567890
-BACKUP_ENCRYPTION_KEY=<64 hexadecimal characters>
+BACKUP_CHAT_ID=
+BACKUP_ENCRYPTION_KEY=
 DATABASE_BACKUP_INTERVAL_HOURS=24
-BACKUP_DATABASE_URL=postgresql://.../neondb?sslmode=require
+BACKUP_DATABASE_URL=
 ```
 
-Generate the separate backup key using
-`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
-Keep it securely outside the database; loss of this key makes encrypted backups unrecoverable.
-Keep the existing `TOKEN_ENCRYPTION_KEY` too if explicitly configured (it decrypts saved bot
-tokens). Never put either key or database URLs in GitHub source or Telegram.
+Keep any existing `TOKEN_ENCRYPTION_KEY` if explicitly configured (it decrypts saved bot tokens).
 
 Install compatible `pg_dump` and `pg_restore` executables on the host (prefer the same client and server major versions on both primary and standby; pg_dump cannot read a newer server). If your hosting buildpack lacks those
 tools, explicitly choose the optional `Dockerfile.backup` (defaults to PostgreSQL 18 clients; set build argument POSTGRES_CLIENT_MAJOR to match your database, e.g. 16 or 17).
@@ -242,7 +256,7 @@ The first configured startup attempts a backup if the local catalog has no recen
 subsequent backups run at UTC-aligned interval boundaries (daily by default). A quota outage
 cannot produce a new backup. The last completed manifest is your recovery point.
 
-Owner-only private chat commands: `/database`, `/dbstatus`, `/backup`,
+Owner-only private chat commands: `/database`, `/dbstatus`, `/setbackup`, `/backup`,
 `/restore` (reply to the manifest to inspect), `/restore CONFIRM` (reply to the same
 manifest to restore into a fresh standby), `/dbswitch` (manual activation instructions).
 These commands run without querying the primary for authorization; platform owners are

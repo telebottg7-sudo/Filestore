@@ -1,17 +1,34 @@
 import { isAdmin } from '../bot/admin-guard.js';
+import { readBackupChannelInput } from './backup-settings.js';
 
 export function registerDatabaseCommands(bot, config, service) {
+  const pending=new Map();
+  const allowed=ctx=>ctx.chat?.type==='private'&&isAdmin(ctx.from?.id,config.adminIds);
   const guard=handler=>async ctx=>{
-    if(ctx.chat?.type!=='private'||!isAdmin(ctx.from?.id,config.adminIds))return ctx.reply('🔒 Database controls are restricted to platform owners in private chat.');
+    if(!allowed(ctx)){
+      if(ctx.callbackQuery)return ctx.answerCbQuery('Only platform owners in private chat.',{show_alert:true});
+      return ctx.reply('🔒 Database controls are restricted to platform owners in private chat.');
+    }
     return handler(ctx);
   };
+  const ack=async ctx=>{if(ctx.callbackQuery)await ctx.answerCbQuery().catch(()=>{});};
+  const key=ctx=>String(ctx.from?.id);
+  const menuKeyboard=s=>({inline_keyboard:[
+    [{text:s.chatId?'✏ Change backup channel':'➕ Set backup channel',callback_data:'db:set'}],
+    [{text:'🧪 Test channel',callback_data:'db:test'},{text:'📦 Backup now',callback_data:'db:backup'}],
+    [{text:'↻ Refresh',callback_data:'db:menu'},{text:'← Main menu',callback_data:'cc:home'}],
+  ]});
   const replyStatus=async ctx=>{
+    pending.delete(key(ctx));
+    await ack(ctx);
     const s=await service.status();
-    return ctx.reply([
+    const lines=[
       '🗄️ FILESTORE · DATABASE RECOVERY',
       '━━━━━━━━━━━━━━━━━━',
       'Active database: '+s.active.toUpperCase(),
-      'Telegram backups: '+(s.enabled?'Enabled':s.invalid?'Invalid configuration':'Not configured'),
+      'Telegram backups: '+(s.enabled?'🟢 Enabled':s.invalid?'⚠️ Invalid configuration':'⚪ Not configured'),
+      'Backup channel: '+(s.chatId??'Not set'),
+      'Encryption: '+(s.keyMode==='configured'?'Independent key':s.keyMode==='bot-token'?'Derived from main bot token':'Not configured'),
       'Standby: '+(s.standbyConfigured?'Configured (restore required before activation)':'Not configured'),
       'Status: '+(s.busy?'Operation running':'Idle'),
       'Backup interval: '+(s.intervalHours??'—')+' hours',
@@ -19,19 +36,74 @@ export function registerDatabaseCommands(bot, config, service) {
       'Local catalog: '+s.backups+' snapshots',
       ...(s.lastError?[s.lastError]:[]),
       '',
-      '/backup — Create encrypted backup',
       '/restore — Reply to a backup manifest to inspect it',
       '/dbswitch — Standby activation steps',
-    ].join('\n'));
+    ];
+    const extra={reply_markup:menuKeyboard(s)};
+    if(ctx.callbackQuery&&ctx.editMessageText){
+      try{return await ctx.editMessageText(lines.join('\n'),extra);}catch(error){
+        if(String(error?.description??error?.message).includes('message is not modified'))return;
+      }
+    }
+    return ctx.reply(lines.join('\n'),extra);
+  };
+  const prompt=async ctx=>{
+    await ack(ctx);
+    // Expire old prompts and bound storage to the owner list.
+    for(const [id,expires] of pending)if(expires<=Date.now())pending.delete(id);
+    pending.set(key(ctx),Date.now()+5*60_000);
+    return ctx.reply('📢 Set private backup channel\n━━━━━━━━━━━━━━━━━━\n1. Add the main bot as channel administrator (Post Messages permission).\n2. Forward any post from the private channel here, or send its numeric -100… channel ID.\n\nBackups are encrypted. Setup is saved automatically.',{reply_markup:{inline_keyboard:[[{text:'Cancel',callback_data:'db:menu'}]]}});
+  };
+  const safeError=error=>{
+    const message=String(error?.message??'');
+    return /^(Send a private|Choose a private|Add the main bot|You must be an administrator|Could not access the channel|A database operation|Set a backup channel|Backup encryption)/.test(message)?message:'Could not save or test the backup settings. Check the channel and database connection.';
+  };
+  const saveChannel=async(ctx,chatId)=>{
+    if(!chatId)return ctx.reply('Send a valid -100… channel ID or forward an original channel post.');
+    try {
+      const result=await service.setChannel(ctx.telegram,chatId,ctx.from.id);
+      pending.delete(key(ctx));
+      await ctx.reply([
+        '✅ Backup channel saved',
+        result.title+' ('+result.chatId+')',
+        result.canDelete?'Bot can post and delete backup messages.':'Bot can post. Enable Delete Messages for automatic retention cleanup.',
+        'Automatic backups are enabled. No redeploy needed.',
+      ].join('\n'));
+      return replyStatus(ctx);
+    } catch(error){return ctx.reply('⚠️ '+safeError(error));}
   };
   bot.command(['database','dbstatus'],guard(replyStatus));
-  bot.command('backup',guard(async ctx=>{
+  bot.action('db:menu',guard(replyStatus));
+  bot.action('db:set',guard(prompt));
+  bot.action('db:test',guard(async ctx=>{
+    await ack(ctx);
+    try{const result=await service.testChannel(ctx.telegram,ctx.from.id);return ctx.reply('✅ '+result.title+' ('+result.chatId+') — private channel and posting permission verified.'+(result.canDelete?'':' Enable Delete Messages for retention cleanup.'));}
+    catch(error){return ctx.reply('⚠️ '+safeError(error));}
+  }));
+  bot.command('setbackup',guard(async ctx=>{
+    const id=String(ctx.message?.text??'').trim().split(/\s+/)[1];
+    if(!id)return prompt(ctx);
+    return saveChannel(ctx,readBackupChannelInput({text:id}));
+  }));
+  // Registered before control-center and media-ingest handlers. Only consume
+  // messages in a live owner prompt; commands cancel it and continue normally.
+  bot.on('message',async(ctx,next)=>{
+    if(!allowed(ctx)||!pending.has(key(ctx)))return next();
+    if(pending.get(key(ctx))<=Date.now()){pending.delete(key(ctx));return next();}
+    if(String(ctx.message?.text??'').startsWith('/')){pending.delete(key(ctx));return next();}
+    return saveChannel(ctx,readBackupChannelInput(ctx.message));
+  });
+  bot.on('callback_query',async(ctx,next)=>{if(allowed(ctx))pending.delete(key(ctx));return next();});
+  const doBackup=guard(async ctx=>{
+    await ack(ctx);
     const s=await service.status();
-    if(!s.enabled)return ctx.reply('Set BACKUP_CHAT_ID and BACKUP_ENCRYPTION_KEY, then redeploy.');
+    if(!s.enabled)return ctx.reply('Open /database and choose Set backup channel first.');
     if(s.busy)return ctx.reply('A database operation is already running.');
     await ctx.reply('🔐 Preparing encrypted PostgreSQL backup. The manifest will be posted in your backup channel.');
     void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nManifest file ID:\n'+result.manifestFileId)).catch(()=>ctx.reply('❌ Backup failed. Check the private channel, PostgreSQL client, disk and quota.')).catch(()=>{});
-  }));
+  });
+  bot.command('backup',doBackup);
+  bot.action('db:backup',doBackup);
   bot.command('restore',guard(async ctx=>{
     const doc=ctx.message?.reply_to_message?.document;
     if(!doc?.file_id||!doc.file_name?.endsWith('.manifest.json')) return ctx.reply('Reply to the encrypted backup manifest document with /restore to inspect it.');
