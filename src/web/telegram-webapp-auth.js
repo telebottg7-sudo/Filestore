@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isAdmin } from '../bot/admin-guard.js';
+import { getPublicAppUrl } from '../config/env-names.js';
 
 export const MINI_APP_TOKEN_PREFIX = 'tma_';
 const DEFAULT_INIT_DATA_MAX_AGE_SECONDS = 86_400; // 24 hours
@@ -18,7 +19,8 @@ export function resolveMiniAppSigningKey(config) {
 }
 
 export function resolveMiniAppUrl(config) {
-  const raw = String(config?.appUrl ?? process.env.APP_URL ?? '').trim();
+  const hasExplicit = Boolean(config && Object.prototype.hasOwnProperty.call(config, 'appUrl'));
+  const raw = hasExplicit ? String(config.appUrl ?? '').trim() : getPublicAppUrl(process.env);
   if (!raw) return null;
   try {
     const parsed = new URL(raw);

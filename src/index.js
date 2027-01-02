@@ -132,9 +132,13 @@ async function main() {
             text: 'Panel',
             web_app: { url: miniAppUrl },
           },
+        }).then(() => {
+          logger.info({ miniAppUrl }, 'Telegram Mini App menu button configured');
         }).catch((err) => {
           logger.warn({ error: sanitizeErrorMessage(err) }, 'Could not set Telegram Mini App menu button');
         });
+      } else {
+        logger.warn('Telegram Mini App button skipped — set APP_URL to your public https:// URL (auto-detected on Render via RENDER_EXTERNAL_URL)');
       }
     } catch (error) {
       if (shutdownStarted) return;

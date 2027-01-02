@@ -88,11 +88,23 @@ test('Mini App session token verifies HMAC, enforces expiry, and derives owner r
   assert.equal(verifyMiniAppSessionToken(`${prefixAndPayload}a.${sig}`, key, [1001], { nowMs }), null);
 });
 
-test('resolveMiniAppUrl accepts only HTTPS URLs', () => {
+test('resolveMiniAppUrl accepts only HTTPS URLs and getPublicAppUrl auto-detects Render env vars', async () => {
+  const { getPublicAppUrl } = await import('../src/config/env-names.js');
+  const { loadRuntimeConfig } = await import('../src/config/env.js');
+
   assert.equal(resolveMiniAppUrl({ appUrl: 'https://panel.example.com/' }), 'https://panel.example.com');
   assert.equal(resolveMiniAppUrl({ appUrl: 'http://panel.example.com' }), null);
   assert.equal(resolveMiniAppUrl({ appUrl: 'javascript:alert(1)' }), null);
   assert.equal(resolveMiniAppUrl({ appUrl: '' }), null);
+
+  assert.equal(getPublicAppUrl({ RENDER_EXTERNAL_URL: 'https://my-bot.onrender.com/' }), 'https://my-bot.onrender.com');
+  assert.equal(getPublicAppUrl({ RENDER_EXTERNAL_HOSTNAME: 'my-bot.onrender.com' }), 'https://my-bot.onrender.com');
+  assert.equal(getPublicAppUrl({ RAILWAY_PUBLIC_DOMAIN: 'my-bot.up.railway.app' }), 'https://my-bot.up.railway.app');
+  assert.equal(getPublicAppUrl({ APP_URL: 'https://custom.example.com', RENDER_EXTERNAL_URL: 'https://my-bot.onrender.com' }), 'https://custom.example.com');
+
+  const cfg = loadRuntimeConfig({ RENDER_EXTERNAL_URL: 'https://my-bot.onrender.com' });
+  assert.equal(cfg.appUrl, 'https://my-bot.onrender.com');
+  assert.equal(resolveMiniAppUrl(cfg), 'https://my-bot.onrender.com');
 });
 
 test('Main/Public menus and /token view expose Open Mini App web_app button when HTTPS URL is configured', async () => {

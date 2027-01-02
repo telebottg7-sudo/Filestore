@@ -9,3 +9,30 @@ export function getHttpPort(source = process.env) {
   }
   return 3000;
 }
+
+export function getPublicAppUrl(source = process.env) {
+  const candidates = [
+    { value: source.APP_URL, allowBareHost: false },
+    { value: source.WEB_PANEL_URL, allowBareHost: false },
+    { value: source.PUBLIC_URL, allowBareHost: false },
+    { value: source.RENDER_EXTERNAL_URL, allowBareHost: false },
+    { value: source.RENDER_EXTERNAL_HOSTNAME, allowBareHost: true },
+    { value: source.RAILWAY_PUBLIC_DOMAIN, allowBareHost: true },
+    { value: source.KOYEB_PUBLIC_DOMAIN, allowBareHost: true },
+  ];
+  for (const { value, allowBareHost } of candidates) {
+    let raw = String(value ?? '').trim();
+    if (!raw) continue;
+    if (allowBareHost && !raw.includes('://')) {
+      raw = `https://${raw}`;
+    }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString().replace(/\/$/, '');
+      }
+    } catch {}
+  }
+  return '';
+}
+

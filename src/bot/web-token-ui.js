@@ -3,10 +3,12 @@ import {
   issueOrRegenerateAccessToken,
   revokeAccessToken,
 } from '../web/token-repository.js';
+import { getPublicAppUrl } from '../config/env-names.js';
 import { escapeHtml, renderView, safeAnswer } from './telegram-utils.js';
 
 export function resolveWebPanelUrl(config) {
-  const raw = String(config?.appUrl ?? process.env.APP_URL ?? '').trim();
+  const hasExplicit = Boolean(config && Object.prototype.hasOwnProperty.call(config, 'appUrl'));
+  const raw = hasExplicit ? String(config.appUrl ?? '').trim() : getPublicAppUrl(process.env);
   if (!raw) return null;
   try {
     const parsed = new URL(raw);

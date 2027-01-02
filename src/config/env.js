@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { selectDatabase } from '../database/backup-config.js';
-import { getMainBotToken, getOwnerIds, getHttpPort } from './env-names.js';
+import { getMainBotToken, getOwnerIds, getHttpPort, getPublicAppUrl } from './env-names.js';
 import { normalizeSecret } from '../utils/validation.js';
 
 const envSchema = z.object({
@@ -70,7 +70,7 @@ export function loadRuntimeConfig(source = process.env) {
   const ecoMode = !['false','0','off'].includes(String(source.DATABASE_ECO_MODE ?? 'true').toLowerCase().trim());
   const ecoMaintenanceMinutes = Math.max(10, Math.min(120, Number(source.DATABASE_ECO_INTERVAL_MINUTES) || 30));
   const runtimeSqlitePath = String(source.RUNTIME_SQLITE_PATH ?? './data/filestore-runtime.sqlite').trim();
-  const appUrl = String(source.APP_URL ?? '').trim();
+  const appUrl = getPublicAppUrl(source);
   try {
     const strict = loadConfig(source);
     return Object.freeze({ ...strict, port, appUrl, ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath, previewMode: false, missingEnv: Object.freeze([]) });
