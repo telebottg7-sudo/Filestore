@@ -1221,6 +1221,7 @@ test('deleting links cleans up unreferenced files and /api/panel/files allows un
   const shareLinks = [{ id: 1, link_code: 's_abc', title: 'Clip', file_id: 10, created_by: creatorA }];
 
   const pool = {
+    async connect() { return {query: this.query.bind(this), release() {}}; },
     async query(sql, params = []) {
       const n = sql.replace(/\s+/g, ' ').trim();
       if (n.includes('INSERT INTO users')) return { rows: [], rowCount: 1 };
@@ -1243,8 +1244,16 @@ test('deleting links cleans up unreferenced files and /api/panel/files allows un
       }
       if (n.startsWith('UPDATE web_access_tokens SET last_used_at')) return { rows: [], rowCount: 1 };
       if (n.includes('SELECT sli.file_id FROM share_link_items sli')) return { rows: [], rowCount: 0 };
+      if (n.includes('SELECT id FROM share_links WHERE') && n.includes('FOR UPDATE')) {
+        const row=shareLinks.find(l=>l.id===Number(params[0]) && l.created_by===Number(params[1]));
+        return {rows:row?[row]:[],rowCount:row?1:0};
+      }
+      if (n.includes('SELECT file_id FROM share_link_items WHERE')) {
+        const row=shareLinks.find(l=>l.id===Number(params[0]));
+        return {rows:row?[{file_id:row.file_id}]:[],rowCount:row?1:0};
+      }
       if (n.includes('DELETE FROM share_links WHERE')) {
-        const idx = shareLinks.findIndex((l) => l.id === Number(params[0]) && l.created_by === Number(params[1]));
+        const idx = shareLinks.findIndex((l) => l.id === Number(params[0]));
         if (idx === -1) return { rows: [], rowCount: 0 };
         const [removed] = shareLinks.splice(idx, 1);
         for (const f of files) {

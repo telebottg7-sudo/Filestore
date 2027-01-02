@@ -522,7 +522,7 @@ test('verifyFamPaySession and handleStarsSuccessfulPayment credit creator wallet
         rowCount: 1,
         rows: [{
           is_enabled: true,
-          public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop' },
+          public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop', receiptSender: 'no-reply@fampay.in' },
           secret_ciphertext: encryptedSecret,
           setup_status: 'configured',
         }],
@@ -616,7 +616,7 @@ test('verifyFamPaySession and handleStarsSuccessfulPayment credit creator wallet
           subject: 'You received ₹99.37',
           messageId: '<fp-cprem-101@fampay.in>',
         },
-        source: Buffer.from('Content-Type: text/plain\r\n\r\nYou received ₹99.37 via UPI. UTR: 998877665544 Ref FS501'),
+        source: Buffer.from('Authentication-Results: mx.google.com; dmarc=pass header.from=fampay.in;\r\nContent-Type: text/plain\r\n\r\nYou received ₹99.37 via UPI. UTR: 998877665544 Ref FS501'),
       };
     },
     async logout() {},
@@ -625,7 +625,7 @@ test('verifyFamPaySession and handleStarsSuccessfulPayment credit creator wallet
   // 1) FamPay checkout with 0% fee -> 100% of plan price (9900 INR) credited to creator, zero platform_fee_ledger rows
   const fpRes = await verifyFamPaySession(
     pool,
-    { tokenEncryptionKey: TEST_KEY, adminIds: [adminId] },
+    { tokenEncryptionKey: TEST_KEY, adminIds: [adminId], notifyTelegram },
     501,
     { userId: 9001, submittedUtr: '998877665544', imapClientFactory: fakeImapFactory, notifyTelegram },
   );

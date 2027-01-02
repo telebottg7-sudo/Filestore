@@ -42,6 +42,7 @@ export async function handleOwnerWithdrawalRoutes({ req, res, method, pathname, 
           if (!row) {
             return respond(res, 404, { error: 'Withdrawal request not found.' });
           }
+          if(row.status!=='pending') return respond(res,409,{error:'Withdrawal is no longer pending.'});
           const qr = await generateWithdrawalQrDataUrl(row, { username: row.username, firstName: row.first_name });
           return respond(res, 200, {
             ok: true,
