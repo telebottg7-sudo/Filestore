@@ -48,6 +48,12 @@ function buildMainForceSubPrompt(missing, showStatus = false) {
 
 export const MAIN_BOT_MENU_COMMANDS = Object.freeze([
   { command: 'start', description: 'Open FileStore Hub & main menu' },
+  { command: 'link', description: '🔗 Create a single file link' },
+  { command: 'batch', description: '📦 Create a batch link for up to 20 files' },
+  { command: 'plink', description: '💎 Create a paid single or batch link' },
+  { command: 'links', description: '📋 View and manage your links' },
+  { command: 'done', description: '✅ Finish collecting files for a link' },
+  { command: 'cancel', description: '✖ Cancel the current action' },
   { command: 'me', description: 'View balance, earnings & withdraw UPI' },
   { command: 'guide', description: 'Step-by-step user guide & tutorial' },
   { command: 'help', description: 'Quick help & command guide' },
