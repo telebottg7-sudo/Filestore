@@ -1,6 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { assertPublicHttpsUrl, decryptShortenerApiKey, getShortenerProviderById } from './shortener-repository.js';
 
+export const DEFAULT_MIN_VERIFY_SECONDS = 15;
+export const DEFAULT_SESSION_TTL_MINUTES = 30;
+const MAX_REDIRECT_HOPS = 3;
+
+function normalizeMinVerifySeconds(value) {
+  if (value === undefined || value === null) return DEFAULT_MIN_VERIFY_SECONDS;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MIN_VERIFY_SECONDS;
+  return Math.max(5, Math.min(300, Math.round(num)));
+}
+
 function hashToken(token) {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -122,7 +133,9 @@ export async function getCheckpointRequirement(pool, userId, ownerId = null) {
 
   // Rotate only across configured providers; an unverified provider must not
   // block other providers that are ready to serve checkpoint links.
-  const eligible = providers.rows.filter((provider) => provider.verification_mode === 'provider_api');
+  const eligible = providers.rows.filter((provider) =>
+    provider.verification_mode === 'callback' || provider.verification_mode === 'provider_api',
+  );
   if (!eligible.length) {
     const first = providers.rows[0];
     return {
@@ -154,15 +167,44 @@ export async function getCheckpointRequirement(pool, userId, ownerId = null) {
     total: eligible.length,
   };
 }
-export async function createCheckpointSession(pool, userId, providerId, destinationUrl, customToken = null) {
+export async function createCheckpointSession(pool, userId, providerId, destinationUrl, customToken = null, options = {}) {
   const destination = validHttpsUrl(destinationUrl);
   const token = customToken ?? randomBytes(32).toString('base64url');
   const tokenHash = hashToken(token);
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+  const ttlMinutes = Number.isFinite(Number(options.ttlMinutes))
+    ? Math.max(5, Math.min(60, Math.round(Number(options.ttlMinutes))))
+    : DEFAULT_SESSION_TTL_MINUTES;
+
+  if (options.expirePrevious === true) {
+    if (options.ownerId !== null && options.ownerId !== undefined) {
+      await pool.query(
+        `UPDATE checkpoint_sessions s
+         SET status = 'expired'
+         FROM shortener_providers p
+         WHERE s.provider_id = p.id
+           AND s.user_telegram_id = $1
+           AND s.status = 'pending'
+           AND p.owner_telegram_id = $2`,
+        [userId, Number(options.ownerId)],
+      ).catch(() => {});
+    } else {
+      await pool.query(
+        `UPDATE checkpoint_sessions s
+         SET status = 'expired'
+         FROM shortener_providers p
+         WHERE s.provider_id = p.id
+           AND s.user_telegram_id = $1
+           AND s.status = 'pending'
+           AND p.owner_telegram_id IS NULL`,
+        [userId],
+      ).catch(() => {});
+    }
+  }
+
   const { rows } = await pool.query(
     `INSERT INTO checkpoint_sessions (user_telegram_id, provider_id, verification_token, destination_url, status, expires_at)
-     VALUES ($1, $2, $3, $4, 'pending', $5) RETURNING id, provider_id, expires_at`,
-    [userId, providerId, tokenHash, destination, expiresAt],
+     VALUES ($1, $2, $3, $4, 'pending', NOW() + ($5::int * INTERVAL '1 minute')) RETURNING id, provider_id, expires_at`,
+    [userId, providerId, tokenHash, destination, ttlMinutes],
   );
   return { session: rows[0], token };
 }
@@ -170,11 +212,40 @@ export async function createCheckpointSession(pool, userId, providerId, destinat
 export async function shortenUrlWithProvider(provider, targetUrl, apiKey, fetchImpl = fetch) {
   if (!apiKey) throw new Error(`Shortener "${provider.name}" has no API key configured.`);
   const built = buildShortenerApiRequest(provider, targetUrl, apiKey);
-  const response = await fetchImpl(built.url, {
-    method: 'GET',
-    headers: { Accept: 'application/json, text/plain, */*' },
-    signal: AbortSignal.timeout(10000),
-  });
+  let currentUrl = built.url;
+  let response = null;
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    response = await fetchImpl(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { Accept: 'application/json, text/plain, */*' },
+      signal: AbortSignal.timeout(10000),
+    });
+    const status = Number(response?.status ?? 200);
+    if (status >= 300 && status < 400) {
+      if (hop === MAX_REDIRECT_HOPS) {
+        throw new Error('Shortener API exceeded maximum redirect limit.');
+      }
+      const location = typeof response.headers?.get === 'function'
+        ? response.headers.get('location')
+        : response.headers?.location;
+      if (!location) {
+        throw new Error(`Shortener API returned HTTP ${status} without a redirect location.`);
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new Error('Shortener API returned an invalid redirect URL.');
+      }
+      assertPublicHttpsUrl(nextUrl);
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+    break;
+  }
+
   const bodyText = await response.text();
   if (!response.ok) {
     try {
@@ -188,7 +259,7 @@ export async function shortenUrlWithProvider(provider, targetUrl, apiKey, fetchI
   return { shortUrl, responseFormat: built.responseFormat };
 }
 
-export async function createCheckpointChallenge(pool, config, userId, providerInput, botUsername, fetchImpl = fetch) {
+export async function createCheckpointChallenge(pool, config, userId, providerInput, botUsername, fetchImpl = fetch, options = {}) {
   const cleanBot = String(botUsername ?? '').replace(/^@+/, '').trim();
   if (!cleanBot) throw new Error('Delivery Bot username is required to create a verification callback link.');
 
@@ -205,7 +276,12 @@ export async function createCheckpointChallenge(pool, config, userId, providerIn
 
   const token = randomBytes(32).toString('base64url');
   const destinationUrl = validHttpsUrl(`https://t.me/${cleanBot}?start=chk_${token}`);
-  const { session } = await createCheckpointSession(pool, userId, provider.id, destinationUrl, token);
+  const sessionOwnerId = options.ownerId !== undefined ? options.ownerId : (provider.owner_telegram_id ?? null);
+  const { session } = await createCheckpointSession(pool, userId, provider.id, destinationUrl, token, {
+    expirePrevious: options.expirePrevious === true,
+    ownerId: sessionOwnerId,
+    ttlMinutes: options.ttlMinutes,
+  });
 
   try {
     const { shortUrl } = await shortenUrlWithProvider(provider, destinationUrl, apiKey, fetchImpl);
@@ -216,30 +292,127 @@ export async function createCheckpointChallenge(pool, config, userId, providerIn
   }
 }
 
-// Must only be called by a provider-specific verification adapter after server-side proof.
-export async function applyVerifiedCheckpoint(pool, token, verifiedBy) {
-  if (verifiedBy !== 'provider_api') throw new Error('Untrusted checkpoint verification method.');
-  const tokenHash = hashToken(String(token));
+function checkpointError(message, code, extra = {}) {
+  const error = new Error(message);
+  error.code = code;
+  Object.assign(error, extra);
+  return error;
+}
+
+// Verifies a single-use checkpoint token with strict user binding, tenant scope binding,
+// expiry, and minimum elapsed time anti-bypass protection.
+export async function applyVerifiedCheckpoint(pool, token, verifiedBy, options = {}) {
+  if (verifiedBy !== 'callback' && verifiedBy !== 'provider_api') {
+    throw checkpointError('Untrusted checkpoint verification method.', 'UNTRUSTED_METHOD');
+  }
+  const rawToken = String(token ?? '').trim();
+  if (!rawToken || rawToken.length < 16 || rawToken.length > 256) {
+    throw checkpointError('Checkpoint session invalid or expired.', 'INVALID_TOKEN');
+  }
+  const tokenHash = hashToken(rawToken);
+  const minWaitSeconds = verifiedBy === 'callback'
+    ? (options.minWaitSeconds === 0 ? 0 : normalizeMinVerifySeconds(options.minWaitSeconds))
+    : 0;
+  const nowMs = Date.now();
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const sessionResult = await client.query(
-      `SELECT s.id, s.user_telegram_id, s.provider_id, s.status, s.expires_at,
+      `SELECT s.id, s.user_telegram_id, s.provider_id, s.status, s.issued_at, s.expires_at,
+              EXTRACT(EPOCH FROM (NOW() - s.issued_at))::double precision AS elapsed_seconds,
+              (s.expires_at <= NOW()) AS is_expired,
               p.checkpoint_minutes, p.name AS provider_name, p.owner_telegram_id
        FROM checkpoint_sessions s JOIN shortener_providers p ON p.id = s.provider_id
-       WHERE s.verification_token = $1 FOR UPDATE`,
+       WHERE s.verification_token = $1 FOR UPDATE OF s`,
       [tokenHash],
     );
-    if (!sessionResult.rowCount) throw new Error('Checkpoint session not found.');
+    if (!sessionResult.rowCount) {
+      throw checkpointError('Checkpoint session invalid or expired.', 'NOT_FOUND');
+    }
     const session = sessionResult.rows[0];
-    if (session.status !== 'pending') throw new Error('Checkpoint session is no longer pending.');
-    if (new Date(session.expires_at) <= new Date()) {
+
+    // Strict user binding — do not reveal ownership or burn another user's pending link.
+    if (options.userId !== undefined && options.userId !== null && String(session.user_telegram_id) !== String(options.userId)) {
+      throw checkpointError('Checkpoint session invalid or expired.', 'USER_MISMATCH');
+    }
+
+    // Strict tenant/bot-scope binding when verifying on a scoped bot.
+    // A creator's bot may also serve global links (owner_telegram_id IS NULL),
+    // but must never accept another creator's shortener token.
+    if (options.ownerId !== undefined) {
+      const sessionOwner = session.owner_telegram_id !== null && session.owner_telegram_id !== undefined
+        ? Number(session.owner_telegram_id)
+        : null;
+      const expectedOwner = options.ownerId !== null ? Number(options.ownerId) : null;
+      const scopeAllowed = expectedOwner === null
+        ? sessionOwner === null
+        : (sessionOwner === expectedOwner || sessionOwner === null);
+      if (!scopeAllowed) {
+        throw checkpointError('Checkpoint session invalid or expired.', 'SCOPE_MISMATCH');
+      }
+    }
+
+    if (session.status !== 'pending') {
+      throw checkpointError('Checkpoint session is no longer pending.', 'NOT_PENDING');
+    }
+
+    const isExpired = typeof session.is_expired === 'boolean'
+      ? session.is_expired
+      : new Date(session.expires_at).getTime() <= nowMs;
+    if (isExpired) {
       await client.query("UPDATE checkpoint_sessions SET status = 'expired' WHERE id = $1", [session.id]);
       await client.query('COMMIT');
-      throw new Error('Checkpoint session expired.');
+      throw checkpointError('Checkpoint session expired.', 'EXPIRED');
     }
-    const expiresAt = new Date(Date.now() + Number(session.checkpoint_minutes) * 60 * 1000);
+
+    if (minWaitSeconds > 0) {
+      const dbElapsed = session.elapsed_seconds !== undefined && session.elapsed_seconds !== null
+        ? Number(session.elapsed_seconds)
+        : null;
+      let elapsedSeconds = Number.isFinite(dbElapsed) ? dbElapsed : null;
+      if (elapsedSeconds === null && session.issued_at) {
+        const issuedMs = new Date(session.issued_at).getTime();
+        if (Number.isFinite(issuedMs)) elapsedSeconds = (nowMs - issuedMs) / 1000;
+      }
+      if (elapsedSeconds !== null && elapsedSeconds < minWaitSeconds) {
+        const remainingSeconds = Math.max(1, Math.ceil(minWaitSeconds - elapsedSeconds));
+        throw checkpointError(
+          `Verification completed too fast. Please wait ${remainingSeconds} more second(s).`,
+          'TOO_FAST',
+          { remainingSeconds },
+        );
+      }
+    }
+
+    const expiresAt = new Date(nowMs + Number(session.checkpoint_minutes) * 60 * 1000);
     await client.query("UPDATE checkpoint_sessions SET status = 'verified', verified_at = NOW() WHERE id = $1", [session.id]);
+    if (options.expireOtherPending === true) {
+      if (session.owner_telegram_id !== null && session.owner_telegram_id !== undefined) {
+        await client.query(
+          `UPDATE checkpoint_sessions s
+           SET status = 'expired'
+           FROM shortener_providers p
+           WHERE s.provider_id = p.id
+             AND s.user_telegram_id = $1
+             AND s.status = 'pending'
+             AND s.id <> $2
+             AND p.owner_telegram_id = $3`,
+          [session.user_telegram_id, session.id, Number(session.owner_telegram_id)],
+        ).catch(() => {});
+      } else {
+        await client.query(
+          `UPDATE checkpoint_sessions s
+           SET status = 'expired'
+           FROM shortener_providers p
+           WHERE s.provider_id = p.id
+             AND s.user_telegram_id = $1
+             AND s.status = 'pending'
+             AND s.id <> $2
+             AND p.owner_telegram_id IS NULL`,
+          [session.user_telegram_id, session.id],
+        ).catch(() => {});
+      }
+    }
     if (session.owner_telegram_id !== null && session.owner_telegram_id !== undefined) {
       await client.query(
         `INSERT INTO creator_checkpoint_states (user_telegram_id, owner_telegram_id, last_provider_id, checkpoint_expires_at, completed_count)

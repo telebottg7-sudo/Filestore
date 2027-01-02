@@ -1,6 +1,6 @@
 // URL-shortener and checkpoint callback controller.
 export function registerShortenerActions(bot, context) {
-  const { getOwnerScope, pool, safeAnswer, setCreatorCheckpointEnabled, showShorteners, clearShortenerDraft, setPrompt, renderView, PROMPT_CONFIGS, getShortenerDraft, clearPrompt, listShortenerProviders, deriveUniqueShortenerName, addShortenerProvider, config, getShortenerProviderById, decryptShortenerApiKey, getShareableBotUsername, shortenUrlWithProvider, markShortenerTest, showShortenerDetail, setShortenerEnabled, showShortenerEdit, setShortenerDuration, setShortenerPriority, removeShortenerProvider } = context;
+  const { getOwnerScope, pool, safeAnswer, setCreatorCheckpointEnabled, showShorteners, clearShortenerDraft, setPrompt, renderView, PROMPT_CONFIGS, getShortenerDraft, clearPrompt, listShortenerProviders, deriveUniqueShortenerName, addShortenerProvider, config, getShortenerProviderById, decryptShortenerApiKey, getShareableBotUsername, shortenUrlWithProvider, markShortenerTest, showShortenerDetail, setShortenerEnabled, syncCheckpointEnabledWithProviders, showShortenerEdit, setShortenerDuration, setShortenerPriority, removeShortenerProvider } = context;
   // Shortener & Checkpoint actions
   bot.action(/^cc:chk_g:(0|1)$/, async (ctx) => {
     const enable = ctx.match[1] === '1';
@@ -101,7 +101,7 @@ export function registerShortenerActions(bot, context) {
         responseFormat: 'json',
         checkpointMinutes,
         priority: 100,
-        verificationMode: 'unverified',
+        verificationMode: 'callback',
         enabled: false,
       },
       ctx.from.id,
@@ -109,19 +109,40 @@ export function registerShortenerActions(bot, context) {
     );
     clearShortenerDraft(ctx.from.id);
     clearPrompt(ctx.from.id);
-    await safeAnswer(ctx, `✅ Shortener #${provider.id} saved!`);
+
+    let testLine = '🧪 API test pending.';
+    let isNowEnabled = Boolean(provider.is_enabled);
+    try {
+      const full = await getShortenerProviderById(pool, provider.id, ownerId);
+      const apiKey = decryptShortenerApiKey(full, config.tokenEncryptionKey);
+      if (apiKey) {
+        const deliveryUsername = await getShareableBotUsername(pool, ownerId).catch(() => null);
+        const targetHandle = String(deliveryUsername || ctx.botInfo?.username || 'telegram').replace(/^@+/, '');
+        const result = await shortenUrlWithProvider(full, `https://t.me/${targetHandle}?start=chk_test`, apiKey);
+        await markShortenerTest(pool, provider.id, 'ok', null, ownerId);
+        await setShortenerEnabled(pool, provider.id, true, ownerId);
+        await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id);
+        isNowEnabled = true;
+        testLine = `🧪 Live API OK → ${result.shortUrl}`;
+      }
+    } catch (testError) {
+      await markShortenerTest(pool, provider.id, 'failed', testError.message, ownerId).catch(() => {});
+      testLine = `⚠️ API test failed: ${testError.message}`;
+    }
+
+    await safeAnswer(ctx, isNowEnabled ? `✅ Shortener #${provider.id} enabled & live!` : `⚠️ Saved (disabled — API test failed)`);
     return renderView(
       ctx,
-      `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n🔌 API Endpoint: ${provider.api_endpoint}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n${provider.is_enabled ? '🟢 Status: Enabled' : '⚪ Status: Disabled'} · 🔒 API Key: Encrypted`,
+      `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n${isNowEnabled ? '🟢 Status: Enabled (Verification LIVE)' : '⚪ Status: Disabled (fix API key & tap Enable)'}\n${testLine}`,
       {
         inline_keyboard: [
           [
+            { text: isNowEnabled ? '⏸ Disable' : '✅ Enable', callback_data: isNowEnabled ? `cc:short_dis:${provider.id}` : `cc:short_en:${provider.id}` },
             { text: '🧪 Test API Now', callback_data: `cc:short_test:${provider.id}` },
-            { text: '✏ Edit', callback_data: `cc:short_edit:${provider.id}` },
           ],
           [
-            { text: '➕ Add Another Shortener', callback_data: 'cc:short_new' },
-            { text: '🗑 Delete', callback_data: `cc:short_rm:${provider.id}` },
+            { text: '✏ Edit', callback_data: `cc:short_edit:${provider.id}` },
+            { text: '➕ Add Another', callback_data: 'cc:short_new' },
           ],
           [
             { text: '← Shorteners', callback_data: 'cc:short' },
@@ -165,8 +186,19 @@ export function registerShortenerActions(bot, context) {
     if (!p.api_key_ciphertext) {
       return safeAnswer(ctx, 'Set an API key before enabling this shortener.', true);
     }
-    await setShortenerEnabled(pool, id, true, ownerId);
-    await safeAnswer(ctx, 'Provider enabled.');
+    const updated = await setShortenerEnabled(pool, id, true, ownerId);
+    if (updated && updated.verification_mode !== 'unverified') {
+      if (ownerId !== null) {
+        await setCreatorCheckpointEnabled(pool, ownerId, true);
+      } else {
+        await pool.query(
+          `INSERT INTO app_settings (key, value, updated_by) VALUES ('checkpoint_enabled', 'true'::jsonb, $1)
+           ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+          [ctx.from.id],
+        );
+      }
+    }
+    await safeAnswer(ctx, 'Enabled — verification is now ON.');
     await showShortenerDetail(ctx, id, true);
   });
 
@@ -176,7 +208,8 @@ export function registerShortenerActions(bot, context) {
     const p = await getShortenerProviderById(pool, id, ownerId);
     if (!p) return safeAnswer(ctx, 'Provider not found.', true);
     await setShortenerEnabled(pool, id, false, ownerId);
-    await safeAnswer(ctx, 'Provider disabled.');
+    const stillOn = await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id).catch(() => false);
+    await safeAnswer(ctx, stillOn ? 'Provider disabled.' : 'Disabled — verification is now OFF.');
     await showShortenerDetail(ctx, id, true);
   });
 
@@ -339,7 +372,11 @@ export function registerShortenerActions(bot, context) {
 
   bot.action(/^cc:short_rm_ok:(\d+)$/, async (ctx) => {
     const id = Number(ctx.match[1]);
-    const res = await removeShortenerProvider(pool, id, getOwnerScope(ctx));
+    const ownerId = getOwnerScope(ctx);
+    const res = await removeShortenerProvider(pool, id, ownerId);
+    if (res.removed || res.disabled) {
+      await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id).catch(() => {});
+    }
     if (res.removed) await safeAnswer(ctx, 'Provider removed.');
     else if (res.disabled) await safeAnswer(ctx, 'Provider has session history; disabled instead.', true);
     else await safeAnswer(ctx, 'Cannot remove provider with active pending sessions.', true);

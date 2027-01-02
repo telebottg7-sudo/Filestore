@@ -10,12 +10,14 @@ import {
   setShortenerDuration,
   setShortenerEnabled,
   setShortenerPriority,
+  syncCheckpointEnabledWithProviders,
   updateShortenerCredentials,
 } from './shortener-repository.js';
 import { shortenUrlWithProvider } from './checkpoint-engine.js';
 import { getShareableBotUsername } from '../storage/share-links-repository.js';
 import { getCommandArgs } from '../bot/telegram-utils.js';
 import { parsePositiveInt } from '../utils/validation.js';
+import { setCreatorCheckpointEnabled } from '../wallet/repository.js';
 
 function getId(ctx) {
   return parsePositiveInt(getCommandArgs(ctx)[0] ?? '', 'Provider ID');
@@ -68,22 +70,29 @@ export function registerShortenerAdminCommands(bot, pool, config, logger) {
       const provider = await addShortenerProvider(pool, config, parsed, ctx.from.id, ownerId);
 
       let testSummary = '🧪 Not tested yet.';
+      let isEnabled = Boolean(provider.is_enabled);
       try {
         const full = await getShortenerProviderById(pool, provider.id, ownerId);
         const apiKey = decryptShortenerApiKey(full, config.tokenEncryptionKey);
         if (apiKey && full.verification_mode !== 'unverified') {
           const targetUrl = await resolveTestTargetUrl(pool, ctx, ownerId);
           const result = await shortenUrlWithProvider(full, targetUrl, apiKey);
-          await markShortenerTest(pool, provider.id, 'ok');
+          await markShortenerTest(pool, provider.id, 'ok', null, ownerId);
+          await setShortenerEnabled(pool, provider.id, true, ownerId);
+          await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id);
+          isEnabled = true;
           testSummary = `🧪 Live API OK → ${result.shortUrl}`;
         }
       } catch (testError) {
-        await markShortenerTest(pool, provider.id, 'failed', testError.message).catch(() => {});
+        await markShortenerTest(pool, provider.id, 'failed', testError.message, ownerId).catch(() => {});
         testSummary = `⚠️ API test warning: ${testError.message}`;
       }
 
+      const nextStep = isEnabled
+        ? '\n\n✅ Verification is now ON — users must complete this shortener.'
+        : `\n\n👉 Fix your API key or run /shortener_enable ${provider.id} to turn verification ON.`;
       await ctx.reply(
-        `✅ Shortener #${provider.id} Saved (${provider.is_enabled ? '🟢 ENABLED' : '⚪ DISABLED'})\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n🔌 API Endpoint: ${provider.api_endpoint}\n⏱ Duration: ${provider.checkpoint_minutes}m · 🔢 Priority: ${provider.priority}\n${testSummary}`,
+        `✅ Shortener #${provider.id} Saved (${isEnabled ? '🟢 ENABLED' : '⚪ DISABLED'})\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n⏱ Duration: ${provider.checkpoint_minutes}m · 🔢 Priority: ${provider.priority}\n${testSummary}${nextStep}`,
         { disable_web_page_preview: true },
       );
     } catch (error) {
@@ -123,13 +132,13 @@ export function registerShortenerAdminCommands(bot, pool, config, logger) {
       if (!apiKey) throw new Error('Provider does not have an API key saved.');
       const targetUrl = await resolveTestTargetUrl(pool, ctx, ownerId);
       const result = await shortenUrlWithProvider(provider, targetUrl, apiKey);
-      await markShortenerTest(pool, id, 'ok');
+      await markShortenerTest(pool, id, 'ok', null, ownerId);
       await ctx.reply(
         `✅ Live API Test Passed!\n━━━━━━━━━━━━━━━━━━\n🔗 Provider: #${provider.id} ${provider.name}\n🚀 Short URL: ${result.shortUrl}`,
         { disable_web_page_preview: true },
       );
     } catch (error) {
-      await markShortenerTest(pool, id, 'failed', error.message).catch(() => {});
+      await markShortenerTest(pool, id, 'failed', error.message, ownerId).catch(() => {});
       await ctx.reply('❌ Shortener API test failed: ' + error.message);
     }
   });
@@ -180,7 +189,19 @@ export function registerShortenerAdminCommands(bot, pool, config, logger) {
         return ctx.reply('⚠️ Cannot enable: set an API key first with /shortener_key <id> <api_key>.');
       }
       const row = await setShortenerEnabled(pool, id, true, ownerId);
-      await ctx.reply(row ? `🟢 Enabled shortener #${row.id} ${row.name} (mode: ${row.verification_mode}).` : '❌ Provider not found.');
+      if (row && row.verification_mode !== 'unverified') {
+        if (ownerId !== null) {
+          await setCreatorCheckpointEnabled(pool, ownerId, true);
+        } else {
+          await pool.query(
+            `INSERT INTO app_settings (key, value, updated_by) VALUES ('checkpoint_enabled', 'true'::jsonb, $1)
+             ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+            [ctx.from.id],
+          );
+        }
+      }
+      const modeText = row?.verification_mode === 'callback' ? 'anti-bypass callback' : row?.verification_mode;
+      await ctx.reply(row ? `🟢 Enabled shortener #${row.id} ${row.name} (mode: ${modeText}).\n✅ Checkpoints are now ON — non-admin users must verify before receiving files.` : '❌ Provider not found.');
     } catch {
       await ctx.reply('ℹ️ Usage: /shortener_enable <provider_id>');
     }
@@ -191,7 +212,8 @@ export function registerShortenerAdminCommands(bot, pool, config, logger) {
       const ownerId = getCallerOwnerScope(ctx, config);
       const id = getId(ctx);
       const row = await setShortenerEnabled(pool, id, false, ownerId);
-      await ctx.reply(row ? `⚪ Disabled ${row.name}.` : '❌ Provider not found.');
+      const stillOn = row ? await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id).catch(() => false) : false;
+      await ctx.reply(row ? `⚪ Disabled ${row.name}.${stillOn ? '' : ' Verification is now OFF.'}` : '❌ Provider not found.');
     } catch {
       await ctx.reply('ℹ️ Usage: /shortener_disable <provider_id>');
     }
@@ -202,6 +224,9 @@ export function registerShortenerAdminCommands(bot, pool, config, logger) {
       const ownerId = getCallerOwnerScope(ctx, config);
       const id = getId(ctx);
       const res = await removeShortenerProvider(pool, id, ownerId);
+      if (res.removed || res.disabled) {
+        await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id).catch(() => {});
+      }
       if (res.removed) return ctx.reply(`🗑️ Removed provider ${res.name}.`);
       if (res.disabled) return ctx.reply(`⚠️ Provider ${res.name} has session history and cannot be deleted; disabled instead.`);
       return ctx.reply('⚠️ Not removed. Provider may be missing or has pending verification sessions.');

@@ -131,8 +131,8 @@ export function parseShortenerInput(rawText, existingProviders = []) {
     if (!['json', 'text'].includes(responseFormat)) {
       throw new Error('Response format must be json or text.');
     }
-    if (!['unverified', 'provider_api'].includes(verificationMode)) {
-      throw new Error('Verification mode must be unverified or provider_api.');
+    if (!['unverified', 'callback', 'provider_api'].includes(verificationMode)) {
+      throw new Error('Verification mode must be unverified, callback, or provider_api.');
     }
     return {
       name,
@@ -197,7 +197,7 @@ export function parseShortenerInput(rawText, existingProviders = []) {
     responseFormat: 'json',
     checkpointMinutes,
     priority,
-    verificationMode: 'unverified',
+    verificationMode: 'callback',
     enabled: false,
   };
 }
@@ -255,9 +255,9 @@ export async function addShortenerProvider(pool, config, input, adminId, ownerId
   const rawMinutes = input.checkpointMinutes ?? input.durationMinutes;
   const checkpointMinutes = Number.isInteger(Number(rawMinutes)) ? Number(rawMinutes) : 1440;
   const priority = Number.isInteger(Number(input.priority)) ? Number(input.priority) : 100;
-  const verificationMode = ['unverified', 'provider_api'].includes(input.verificationMode)
+  const verificationMode = ['unverified', 'callback', 'provider_api'].includes(input.verificationMode)
     ? input.verificationMode
-    : 'unverified';
+    : 'callback';
   const enabled = Boolean(input.enabled);
   const normalizedOwner = ownerId === null || ownerId === undefined ? null : Number(ownerId);
   const { rows } = await pool.query(
@@ -351,6 +351,29 @@ export async function setShortenerEnabled(pool, id, enabled, ownerId = undefined
   const { rows } = await pool.query(
     `UPDATE shortener_providers
      SET is_enabled = $2,
+         verification_mode = CASE
+           WHEN $2 = TRUE AND verification_mode = 'unverified' AND api_key_ciphertext IS NOT NULL THEN 'callback'
+           ELSE verification_mode
+         END,
+         updated_at = NOW()
+     WHERE ${where}
+     RETURNING id, name, verification_mode, is_enabled`,
+    params,
+  );
+  return rows[0] ?? null;
+}
+
+export async function setShortenerVerificationMode(pool, id, mode, ownerId = undefined) {
+  if (!['unverified', 'callback', 'provider_api'].includes(mode)) {
+    throw new Error('Verification mode must be unverified, callback, or provider_api.');
+  }
+  const hasOwnerScope = ownerId !== undefined;
+  const scope = hasOwnerScope ? ownerWhere(ownerId, 3) : null;
+  const where = hasOwnerScope ? `id = $1 AND ${scope.clause}` : 'id = $1';
+  const params = hasOwnerScope ? [id, mode, ...scope.params] : [id, mode];
+  const { rows } = await pool.query(
+    `UPDATE shortener_providers
+     SET verification_mode = $2,
          updated_at = NOW()
      WHERE ${where}
      RETURNING id, name, verification_mode, is_enabled`,
@@ -425,10 +448,46 @@ export async function removeShortenerProvider(pool, id, ownerId = undefined) {
   }
 }
 
-export async function markShortenerTest(pool, id, status, error = null) {
+export async function syncCheckpointEnabledWithProviders(pool, ownerId = null, updatedBy = null) {
+  const scope = ownerWhere(ownerId, 1);
+  const res = await pool.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM shortener_providers
+       WHERE is_enabled = TRUE
+         AND verification_mode IN ('callback', 'provider_api')
+         AND ${scope.clause}
+     ) AS has_active`,
+    scope.params,
+  );
+  const hasActive = Boolean(res.rows[0]?.has_active);
+  if (ownerId !== null && ownerId !== undefined) {
+    await pool.query(
+      `INSERT INTO user_creator_settings (user_telegram_id, checkpoint_enabled)
+       VALUES ($1, $2)
+       ON CONFLICT (user_telegram_id) DO UPDATE SET checkpoint_enabled = EXCLUDED.checkpoint_enabled, updated_at = NOW()`,
+      [Number(ownerId), hasActive],
+    );
+  } else {
+    await pool.query(
+      `INSERT INTO app_settings (key, value, updated_by)
+       VALUES ('checkpoint_enabled', $1::jsonb, $2)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [JSON.stringify(hasActive), updatedBy ?? null],
+    );
+  }
+  return hasActive;
+}
+
+export async function markShortenerTest(pool, id, status, error = null, ownerId = undefined) {
+  const hasOwnerScope = ownerId !== undefined;
+  const scope = hasOwnerScope ? ownerWhere(ownerId, 4) : null;
+  const where = hasOwnerScope ? `id = $1 AND ${scope.clause}` : 'id = $1';
+  const params = hasOwnerScope
+    ? [id, status, error?.slice(0, 500) ?? null, ...scope.params]
+    : [id, status, error?.slice(0, 500) ?? null];
   await pool.query(
-    'UPDATE shortener_providers SET last_test_status = $2, last_test_error = $3, updated_at = NOW() WHERE id = $1',
-    [id, status, error?.slice(0, 500) ?? null],
+    `UPDATE shortener_providers SET last_test_status = $2, last_test_error = $3, updated_at = NOW() WHERE ${where}`,
+    params,
   );
 }
 

@@ -324,6 +324,12 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
         checkpointEnabled = JSON.parse(args[0]);
         return { rows: [], rowCount: 1 };
       }
+      if (sql.includes('SELECT EXISTS') && sql.includes('shortener_providers')) {
+        const hasActive = providers.some(
+          (p) => p.is_enabled && (p.verification_mode === 'callback' || p.verification_mode === 'provider_api'),
+        );
+        return { rows: [{ has_active: hasActive }], rowCount: 1 };
+      }
       if (sql.includes('FROM shortener_providers') && sql.includes('ORDER BY')) {
         return {
           rows: providers.map((p) => ({ ...p, has_api_key: Boolean(p.api_key_ciphertext) })),
@@ -388,7 +394,7 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
     answerCbQuery: async () => {},
     editMessageText: async (text, options) => { edited = { text, options }; },
   });
-  assert.match(edited.text, /URL Shorteners & Checkpoints/);
+  assert.match(edited.text, /Shortener Verification · ⚪ OFF/);
   assert.ok(edited.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:short_new'));
 
   // Step 1: Tap Add Shortener button -> Step 1 asks Base URL -> Step 2 asks API key -> Step 3 asks Duration button
@@ -476,8 +482,8 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
   });
   assert.equal(providers[0].checkpoint_minutes, 360);
 
-  // New shorteners are disabled until explicitly enabled.
-  assert.ok(providers.every(p => !p.is_enabled && p.verification_mode === 'unverified'));
+  // New shorteners default to anti-bypass callback mode and stay disabled until explicitly enabled.
+  assert.ok(providers.every(p => !p.is_enabled && p.verification_mode === 'callback'));
   for (const id of [1,2]) {
     const enable = findAction(bot, `cc:short_en:${id}`);
     await enable.handler({from:{id:1},match:enable.match,answerCbQuery:async()=>{},editMessageText:async(text,options)=>{edited={text,options};}});
@@ -491,10 +497,10 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
     editMessageText: async (text, options) => { edited = { text, options }; },
   });
   assert.equal(checkpointEnabled, true);
-  assert.match(edited.text, /Enforcement: ON/);
-  assert.match(edited.text, /Active providers: 2\/2/);
+  assert.match(edited.text, /Shortener Verification · 🟢 ON/);
+  assert.match(edited.text, /Active: 2\/2/);
 
-  // Delete provider #2 with inline confirmation
+  // Delete provider #2 with inline confirmation (provider #1 remains active -> verification stays ON)
   const rmAsk = findAction(bot, 'cc:short_rm:2');
   await rmAsk.handler({
     from: { id: 1 },
@@ -511,6 +517,25 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
     editMessageText: async (text, options) => { edited = { text, options }; },
   });
   assert.equal(providers.length, 1);
-  assert.match(edited.text, /Active providers: 1\/1/);
+  assert.equal(checkpointEnabled, true);
+  assert.match(edited.text, /Active: 1\/1/);
+
+  // Disabling the last active shortener turns verification OFF automatically
+  const disLast = findAction(bot, 'cc:short_dis:1');
+  await disLast.handler({
+    from: { id: 1 },
+    match: disLast.match,
+    answerCbQuery: async () => {},
+    editMessageText: async (text, options) => { edited = { text, options }; },
+  });
+  assert.equal(checkpointEnabled, false);
+  assert.match(edited.text, /Status: ⚪ Disabled/);
+  const backList = findAction(bot, 'cc:short');
+  await backList.handler({
+    from: { id: 1 },
+    answerCbQuery: async () => {},
+    editMessageText: async (text, options) => { edited = { text, options }; },
+  });
+  assert.match(edited.text, /Shortener Verification · ⚪ OFF/);
 });
 

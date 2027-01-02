@@ -1,5 +1,5 @@
 // Creator/owner shortener provider API routes.
-export async function handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerPriority, setShortenerDuration, removeShortenerProvider }) {
+export async function handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider }) {
   const respond = (...args) => { sendJson(...args); return true; };
       if (method === 'GET' && pathname === '/api/panel/shorteners') {
         const [providers, checkpointEnabled] = await Promise.all([
@@ -16,6 +16,7 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             baseUrl: p.base_url,
             apiEndpoint: p.api_endpoint,
             isEnabled: Boolean(p.is_enabled),
+            verificationMode: p.verification_mode || 'callback',
             priority: Number(p.priority),
             durationMinutes: Number(p.checkpoint_minutes ?? p.checkpoint_duration_minutes ?? 1440),
             lastTestStatus: p.last_test_status,
@@ -58,7 +59,9 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             responseFormat: 'json',
             checkpointMinutes: durationMinutes,
             priority,
-            verificationMode: 'unverified',
+            verificationMode: ['callback', 'provider_api', 'unverified'].includes(body.verificationMode)
+              ? body.verificationMode
+              : 'callback',
             enabled: false,
           },
           auth.userId,
@@ -72,6 +75,7 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             baseUrl: created.base_url,
             apiEndpoint: created.api_endpoint,
             isEnabled: Boolean(created.is_enabled),
+            verificationMode: created.verification_mode || 'callback',
             priority: Number(created.priority),
             durationMinutes: Number(created.checkpoint_minutes ?? created.checkpoint_duration_minutes ?? durationMinutes),
           },
@@ -81,6 +85,13 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
       if (method === 'POST' && pathname === '/api/panel/shorteners/checkpoint') {
         const body = await readJsonBody(req);
         const enabled = Boolean(body.enabled);
+        if (enabled) {
+          const providers = await listShortenerProviders(pool, ownerScope);
+          const hasEligible = providers.some((p) => p.is_enabled && p.verification_mode !== 'unverified');
+          if (!hasEligible) {
+            return respond(res, 400, { error: 'Add and enable at least one shortener before turning checkpoints ON.' });
+          }
+        }
         if (auth.isOwner) {
           await setGlobalCheckpointEnabled(pool, enabled, auth.userId);
         } else {
@@ -97,10 +108,10 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
         try {
           const apiKey = decryptShortenerApiKey(provider, config.tokenEncryptionKey);
           const result = await shortenUrlWithProvider(provider, 'https://t.me/Telegram', apiKey);
-          await markShortenerTest(pool, id, 'ok', null);
+          await markShortenerTest(pool, id, 'ok', null, ownerScope);
           return respond(res, 200, { ok: true, shortUrl: result.shortUrl });
         } catch (error) {
-          await markShortenerTest(pool, id, 'failed', error.message).catch(() => {});
+          await markShortenerTest(pool, id, 'failed', error.message, ownerScope).catch(() => {});
           return respond(res, 400, { error: `Shortener test failed: ${error.message}` });
         }
       }
@@ -137,8 +148,27 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
               ownerScope,
             );
           }
+          if (body.verificationMode !== undefined) {
+            if (!['unverified', 'callback', 'provider_api'].includes(body.verificationMode)) {
+              return respond(res, 400, { error: 'Invalid verification mode.' });
+            }
+            if (typeof setShortenerVerificationMode === 'function') {
+              row = await setShortenerVerificationMode(pool, id, body.verificationMode, ownerScope);
+            }
+          }
+          let syncedCheckpointEnabled = null;
           if (typeof body.isEnabled === 'boolean') {
             row = await setShortenerEnabled(pool, id, body.isEnabled, ownerScope);
+            if (body.isEnabled && row && row.verification_mode !== 'unverified') {
+              if (auth.isOwner) {
+                await setGlobalCheckpointEnabled(pool, true, auth.userId);
+              } else {
+                await setCreatorCheckpointEnabled(pool, auth.userId, true);
+              }
+              syncedCheckpointEnabled = true;
+            } else if (!body.isEnabled && typeof syncCheckpointEnabledWithProviders === 'function') {
+              syncedCheckpointEnabled = await syncCheckpointEnabledWithProviders(pool, ownerScope, auth.userId).catch(() => false);
+            }
           }
           if (body.priority !== undefined) {
             const prio = Number(body.priority);
@@ -155,7 +185,7 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             row = await setShortenerDuration(pool, id, mins, ownerScope);
           }
           if (!row) return respond(res, 404, { error: 'Shortener provider not found.' });
-          return respond(res, 200, { ok: true });
+          return respond(res, 200, syncedCheckpointEnabled === null ? { ok: true } : { ok: true, checkpointEnabled: syncedCheckpointEnabled });
         }
         if (method === 'DELETE') {
           const removed = await removeShortenerProvider(pool, id, ownerScope);
@@ -165,7 +195,10 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
           if (!removed.removed && !removed.disabled) {
             return respond(res, 409, { error: 'Cannot remove provider with active pending sessions.' });
           }
-          return respond(res, 200, { ok: true, ...removed });
+          const checkpointEnabled = typeof syncCheckpointEnabledWithProviders === 'function'
+            ? await syncCheckpointEnabledWithProviders(pool, ownerScope, auth.userId).catch(() => null)
+            : null;
+          return respond(res, 200, checkpointEnabled === null ? { ok: true, ...removed } : { ok: true, checkpointEnabled, ...removed });
         }
       }
   return false;

@@ -12,6 +12,7 @@ import {
 } from './verification-repository.js';
 import { applyVerifiedPayment } from './fulfillment-repository.js';
 import { notifyCreatorSale } from '../wallet/notifications.js';
+import { emitPaymentLog } from '../bot/log-channel.js';
 import { formatMoney } from '../utils/validation.js';
 
 const METHOD = 'fampay';
@@ -605,6 +606,9 @@ async function settleMatchedFamPaySession(pool, session, receipt, config = null,
     if (fulfilled?.creatorCredit && config?.notifyTelegram) {
       await notifyCreatorSale(config.notifyTelegram, fulfilled.creatorCredit).catch(() => {});
     }
+    if (fulfilled?.applied && !fulfilled.alreadyApplied && config?.notifyTelegram) {
+      void emitPaymentLog(config.notifyTelegram, pool, fulfilled).catch(() => {});
+    }
     return { verified: true, transactionId: verified.transaction.id, utr: receipt.utr, fulfilled, session };
   } catch (error) {
     await markProviderEvent(pool, eventReceipt.event.id, 'failed', null, error.message).catch(() => {});
@@ -635,6 +639,9 @@ export async function verifyFamPaySession(pool, config, sessionId, { userId = nu
       const fulfilled = await applyVerifiedPayment(pool, txRes.rows[0].id, { adminIds: config?.adminIds ?? [] });
       if (fulfilled?.creatorCredit && config?.notifyTelegram) {
         await notifyCreatorSale(config.notifyTelegram, fulfilled.creatorCredit).catch(() => {});
+      }
+      if (fulfilled?.applied && !fulfilled.alreadyApplied && config?.notifyTelegram) {
+        void emitPaymentLog(config.notifyTelegram, pool, fulfilled).catch(() => {});
       }
       return { status: 'verified', session, fulfilled, transactionId: txRes.rows[0].id };
     }

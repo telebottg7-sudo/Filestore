@@ -1,6 +1,8 @@
 const state = {
   // Token is strictly kept in JS memory (never written to localStorage/sessionStorage)
   token: '',
+  authMode: 'token',
+  miniAppConnecting: false,
   user: null,
   botUsername: null,
   theme: (()=>{try{return localStorage.getItem('filestore-theme')==='light'?'light':'dark';}catch{return 'dark';}})(),
@@ -242,6 +244,7 @@ function lockPanel(notice = '') {
   loadedCatalogKey='';
   clearTimeout(catalogSearchTimer);
   state.token = '';
+  state.authMode = 'token';
   state.user = null;
   state.freshRotatedToken = null;
   state.selectedBotId = null;
@@ -580,9 +583,10 @@ function renderTokenGate() {
                 </div>
               </div>
               ${state.error ? `<div class="inline-error">${esc(state.error)}</div>` : ''}
-              <button type="submit" class="btn btn-primary" id="btn-unlock">Unlock Panel</button>
+              ${window.Telegram?.WebApp?.initData ? '<button type="button" class="btn btn-primary" id="btn-retry-tma">Sign in with Telegram</button>' : ''}
+              <button type="submit" class="btn ${window.Telegram?.WebApp?.initData ? '' : 'btn-primary'}" id="btn-unlock">Unlock Panel</button>
             </form>
-            <div class="gate-help"><strong>Need an access token?</strong><p>Send <span class="mono">/token</span> in ${botHandle}.</p>${botLink ? `<a class="btn" href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Get token in Telegram ↗</a>` : ''}</div><div class="gate-footnote">Your token stays in session memory. Reloading locks the panel.</div>
+            <div class="gate-help"><strong>Need an access token?</strong><p>Send <span class="mono">/token</span> in ${botHandle}.</p>${botLink ? `<a class="btn" href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Get token in Telegram ↗</a>` : ''}</div><div class="gate-footnote">${window.Telegram?.WebApp?.initData ? 'Inside Telegram, tap Sign in with Telegram for instant access.' : 'Your token stays in session memory. Reloading locks the panel.'}</div>
           </section>
         </div>
       </main>
@@ -590,6 +594,9 @@ function renderTokenGate() {
   `;
 
   document.getElementById('btn-theme').addEventListener('click', toggleTheme);
+  document.getElementById('btn-retry-tma')?.addEventListener('click', () => {
+    void attemptTelegramMiniAppAuth();
+  });
   const input = document.getElementById('token-input');
   const toggleBtn = document.getElementById('btn-toggle-token-vis');
   toggleBtn.addEventListener('click', () => {
@@ -615,6 +622,7 @@ function renderTokenGate() {
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.error || 'Invalid token.');
       state.token = raw;
+      state.authMode = 'token';
       state.user = payload.user;
       state.botUsername = payload.botUsername || state.botUsername;
       const requested=location.hash.slice(1);
@@ -1323,10 +1331,10 @@ function renderShorteners() {
     <div class="page-header">
       <div>
         <h1>URL Shorteners</h1>
-        <p class="page-sub">Shortener rotation &amp; live API checks.</p>
+        <p class="page-sub">Enable a shortener to turn verification ON automatically.</p>
       </div>
       <div class="page-actions">
-        <button class="btn" id="btn-toggle-cp">${cpOn ? 'Checkpoints: ON' : 'Checkpoints: OFF'}</button>
+        <button class="btn" id="btn-toggle-cp">${cpOn ? 'Pause All' : 'Enable All'}</button>
         <button class="btn btn-primary" id="btn-add-shortener">Add Shortener</button>
       </div>
     </div>
@@ -1336,7 +1344,7 @@ function renderShorteners() {
         <div>
           <div class="surface-title">Providers (${providers.length})</div>
           <div class="surface-meta">
-            Checkpoints: <span class="${cpOn ? 'status-ok' : 'status-muted'}">${cpOn ? 'On' : 'Off'}</span>
+            Verification: <span class="${cpOn ? 'status-ok' : 'status-muted'}">${cpOn ? 'ON' : 'OFF'}</span>
           </div>
         </div>
       </div>
@@ -4526,17 +4534,83 @@ function bindWorkspaceEvents() {
   });
 }
 
+function renderMiniAppConnecting() {
+  appEl.innerHTML = `
+    <div class="gate-shell">
+      <main class="gate-main">
+        <div class="gate-grid">
+          <section class="gate-panel">
+            <div class="gate-lock-icon">${BRAND_LOGO_SVG}</div>
+            <h1>Opening FileStore…</h1>
+            <p class="gate-panel-sub">Verifying your Telegram session securely.</p>
+          </section>
+        </div>
+      </main>
+    </div>
+  `;
+}
+
+async function attemptTelegramMiniAppAuth() {
+  const tg = window.Telegram?.WebApp;
+  const initData = String(tg?.initData || '').trim();
+  if (!initData) return false;
+  state.miniAppConnecting = true;
+  state.error = '';
+  render();
+  try {
+    const res = await fetch('/api/panel/auth/telegram', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || 'Could not verify Telegram session.');
+    state.token = payload.token;
+    state.authMode = 'telegram_webapp';
+    state.user = payload.user;
+    state.botUsername = payload.botUsername || state.botUsername;
+    state.miniAppConnecting = false;
+    const requested = location.hash.slice(1);
+    const valid = getNavSections().flatMap((g) => g.items.map((i) => i.id));
+    state.activeView = valid.includes(requested) ? requested : 'overview';
+    history.replaceState({ view: state.activeView }, '', '#' + state.activeView);
+    if (state.activeView === 'token') render();
+    else await loadViewData(state.activeView);
+    return true;
+  } catch (err) {
+    state.miniAppConnecting = false;
+    state.error = err.message || 'Telegram sign-in failed.';
+    render();
+    return false;
+  }
+}
+
 function render() {
   if (!state.user || !state.token) {
-    renderTokenGate();
+    if (state.miniAppConnecting) renderMiniAppConnecting();
+    else renderTokenGate();
   } else {
     renderWorkspace();
   }
 }
 
 (function bootstrap() {
+  const tg = window.Telegram?.WebApp;
+  if (tg && typeof tg.ready === 'function') {
+    try { tg.ready(); } catch {}
+    try { tg.expand?.(); } catch {}
+    if (tg.colorScheme === 'light' || tg.colorScheme === 'dark') {
+      state.theme = tg.colorScheme;
+    }
+  }
   document.documentElement.classList.toggle('dark',state.theme==='dark');
   window.addEventListener('popstate',()=>{if(state.user&&state.token)switchView(location.hash.slice(1)||'overview',true);});
+  const hasMiniAppSession = Boolean(String(tg?.initData || '').trim());
+  if (hasMiniAppSession) {
+    void loadMeta();
+    void attemptTelegramMiniAppAuth();
+    return;
+  }
   render();
   loadMeta().then(() => {
     if (!state.user && state.botUsername) render();

@@ -8,6 +8,7 @@ import { launchTelegramBot, inspectBotChannelAccess } from '../bot/telegram-util
 import { cached, cacheDeletePrefix } from '../utils/cache.js';
 import { FREE_CREATOR_BOT_SLOTS } from './slot-repository.js';
 import { normalizeMainBotUsername } from './start-message-repository.js';
+import { postBotLog } from '../bot/log-channel.js';
 
 const DELIVERY_BOT_CACHE_PREFIX = 'delivery-bots:';
 function invalidateDeliveryBotCache() { cacheDeletePrefix(DELIVERY_BOT_CACHE_PREFIX); }
@@ -29,7 +30,7 @@ export function createDeliveryBotManager(config, logger, pool) {
   const runtimes = new Map();
   let mainBotId;
   let mainBotUsername = normalizeMainBotUsername(config?.mainBotUsername);
-  let healthTimer, stopMaintenance, healthBusy = false, syncPending = false;
+  let healthTimer, stopMaintenance, healthBusy = false, syncPending = false, stopped = false;
   const localHealth = createRuntimeStore(ecoEnabled(pool) ? config.runtimeSqlitePath : '', logger);
 
   async function validateToken(token) {
@@ -209,6 +210,7 @@ export function createDeliveryBotManager(config, logger, pool) {
   }
 
   async function startRuntime(record) {
+    if (stopped) return null;
     const id = String(record.id);
     if (runtimes.has(id)) return runtimes.get(id);
     await pool.query("UPDATE delivery_bots SET runtime_status = 'starting', last_error = NULL, updated_at = NOW() WHERE id = $1", [record.id]);
@@ -223,6 +225,7 @@ export function createDeliveryBotManager(config, logger, pool) {
           mainBotUsername = normalizeMainBotUsername(info?.username);
         } catch {}
       }
+      if (stopped) return null;
       const runtime = createDeliveryBot(config, logger, pool, token, {
         deliveryBotId: record.id,
         includeGlobal: isPlatformPrimary,
@@ -232,10 +235,15 @@ export function createDeliveryBotManager(config, logger, pool) {
       });
       if (!runtime) throw new Error('Delivery runtime could not be created');
       await launchTelegramBot(runtime.bot, (error) => {
+        if (stopped) return;
         localHealth.record(id, 'error');
         logger.error({ botId: record.telegram_bot_id, error: error.message }, 'Delivery Bot polling stopped unexpectedly');
         pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [record.id, String(error.message).slice(0, 500)]).then(invalidateDeliveryBotCache).catch(() => {});
       });
+      if (stopped) {
+        try { runtime.bot.stop('manager stopped'); } catch {}
+        return null;
+      }
       void runtime.bot.telegram.setMyCommands([...DELIVERY_BOT_MENU_COMMANDS]).catch(() => {});
       runtimes.set(id, {
         runtime,
@@ -250,6 +258,10 @@ export function createDeliveryBotManager(config, logger, pool) {
       } else {
         runtime.startBroadcastWorker?.(record.id);
       }
+      if (stopped) {
+        stopRuntime(record.id);
+        return null;
+      }
       await pool.query("UPDATE delivery_bots SET runtime_status = 'running', last_health_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = $1", [record.id]);
       localHealth.record(id, 'running');
       invalidateDeliveryBotCache();
@@ -257,7 +269,8 @@ export function createDeliveryBotManager(config, logger, pool) {
       return runtimes.get(id);
     } catch (error) {
       stopRuntime(record.id);
-      await pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [record.id, error.message.slice(0, 500)]);
+      if (stopped) return null;
+      await pool.query("UPDATE delivery_bots SET runtime_status = 'error', last_error = $2, updated_at = NOW() WHERE id = $1", [record.id, error.message.slice(0, 500)]).catch(() => {});
       invalidateDeliveryBotCache();
       logger.error({ botId: record.telegram_bot_id, error: error.message }, 'Delivery Bot failed to start');
       return null;
@@ -347,7 +360,15 @@ export function createDeliveryBotManager(config, logger, pool) {
     const runtime = await startRuntime(record);
     if (!runtime) throw new Error('Token was saved but its runtime failed to start.');
     await ensurePrimary(normalizedOwner);
-    return getBotRecord(record.id);
+    const saved = await getBotRecord(record.id);
+    if (config?.notifyTelegram && saved) {
+      void postBotLog(config.notifyTelegram, pool, {
+        type: 'delivery_bot_added',
+        botUsername: saved.username,
+        ownerId: normalizedOwner,
+      }, logger).catch(() => {});
+    }
+    return saved;
   }
 
   async function pause(id, ownerId = undefined) {
@@ -421,7 +442,7 @@ export function createDeliveryBotManager(config, logger, pool) {
   }
 
   async function healthCheck(sync = false) {
-    if (healthBusy) { syncPending ||= sync; return; }
+    if (stopped || healthBusy) { syncPending ||= sync && !stopped; return; }
     healthBusy = true;
     let changed = false;
     try {
@@ -467,25 +488,36 @@ export function createDeliveryBotManager(config, logger, pool) {
   }
 
   async function startAll() {
+    if (stopped) return;
     const mainInfo = await new Telegraf(config.mainBotToken).telegram.getMe();
+    if (stopped) return;
     mainBotId = mainInfo.id;
     mainBotUsername = normalizeMainBotUsername(mainInfo.username) ?? mainBotUsername;
     if (config.deliveryBotToken) {
       try {
         await storeToken(config.deliveryBotToken, 0, null);
       } catch (error) {
+        if (stopped) return;
         logger.info({ reason: error.message }, 'Optional DELIVERY_BOT_TOKEN bootstrap skipped; add or manage delivery bots via /delivery_bot_add');
       }
     }
+    if (stopped) return;
     const rows = await pool.query("SELECT * FROM delivery_bots WHERE is_enabled = TRUE AND runtime_status <> 'paused' ORDER BY priority ASC, id ASC");
-    for (const row of rows.rows) await startRuntime(row);
+    for (const row of rows.rows) {
+      if (stopped) return;
+      await startRuntime(row);
+    }
+    if (stopped) return;
     await ensurePrimary(null);
+    if (stopped) return;
     healthTimer = setInterval(() => void healthCheck().catch((error) => logger.error({ error: error.message }, 'Delivery Bot health check loop failed')), 60_000);
     healthTimer.unref?.();
     if (ecoEnabled(pool)) stopMaintenance = maintenanceTimer(pool, () => void healthCheck(true).catch(error => logger.error({ error: error.message }, 'Delivery Bot health sync failed')), 60_000);
   }
 
   async function stopAll() {
+    stopped = true;
+    syncPending = false;
     if (healthTimer) clearInterval(healthTimer);
     healthTimer = undefined;
     stopMaintenance?.();

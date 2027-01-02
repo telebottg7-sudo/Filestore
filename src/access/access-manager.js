@@ -32,7 +32,7 @@ async function checkpointEnabled(pool, ownerId = null) {
     return result.rowCount ? result.rows[0].checkpoint_enabled === true : false;
   }
   const result = await pool.query("SELECT value FROM app_settings WHERE key = 'checkpoint_enabled' LIMIT 1");
-  return result.rowCount ? result.rows[0].value === true : false;
+  return result.rowCount ? (result.rows[0].value === true || result.rows[0].value === 'true') : false;
 }
 
 export async function evaluateAccess(pool, request, forceSubResult, now = new Date()) {

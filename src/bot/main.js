@@ -1,6 +1,8 @@
 import { createPendingStarts, readStartPayload } from './pending-start.js';
 import { Telegraf } from 'telegraf';
 import { registerDatabaseCommands } from '../database/backup-commands.js';
+import { registerLogChannelCommands } from './log-channel-commands.js';
+import { postBotLog } from './log-channel.js';
 import { isAdmin } from './admin-guard.js';
 import { createAdminCommandRouter } from './admin-router.js';
 import { escapeHtml } from './telegram-utils.js';
@@ -25,23 +27,41 @@ import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
 import { checkForceSubscription } from '../access/force-subscription.js';
 
 function buildMainForceSubPrompt(missing, showStatus = false) {
-  const hasRequestMode = missing.some((c) => c.mode === 'request');
-  const labels = missing.slice(0, 20).map((channel) => {
+  const list = missing.slice(0, 20);
+  const count = list.length;
+  const hasRequestMode = list.some((c) => c.mode === 'request');
+  const labels = list.map((channel, index) => {
     const badge = channel.mode === 'request' ? '📩' : '📢';
-    const modeHint = channel.mode === 'request' ? ' <i>(Request to Join)</i>' : '';
-    const errHint = showStatus && channel.checkStatus === 'check_failed' ? ' <i>(verification temporarily unavailable)</i>' : '';
-    return `• ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
+    const modeHint = channel.mode === 'request' ? ' <i>• Request to Join</i>' : '';
+    const errHint = showStatus && channel.checkStatus === 'check_failed'
+      ? ' <i>• check temporarily unavailable</i>'
+      : '';
+    return `${index + 1}. ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
   }).join('\n');
-  const rows = missing.slice(0, 20).map((channel) => {
+
+  const rows = list.map((channel) => {
     const prefix = channel.mode === 'request' ? '📩 Request to Join ' : '📢 Join ';
-    return [{ text: prefix + String(channel.title ?? 'channel').slice(0, 36), url: channel.join_url }];
+    return [{ text: prefix + String(channel.title ?? 'channel').slice(0, 34), url: channel.join_url }];
   });
-  rows.push([{ text: '✅ I Joined — Verify', callback_data: 'cc:fsub_verify' }]);
-  const actionPrompt = hasRequestMode
-    ? 'Please join / send a join request to the channel(s) below to use this bot:'
-    : 'Please join the required channel(s) below to use this bot:';
+  rows.push([{ text: "✅ I've Joined — Verify", callback_data: 'cc:fsub_verify' }]);
+
+  const heading = showStatus
+    ? '⏳ <b>Almost There — Still Missing</b>'
+    : '🔐 <b>Channel Subscription Required</b>';
+  const intro = showStatus
+    ? `<i>Please complete the remaining ${count === 1 ? 'channel' : 'channels'} below to continue.</i>`
+    : hasRequestMode
+      ? `<i>To unlock this bot, join or send a join request to the ${count === 1 ? 'channel' : 'channels'} below.</i>`
+      : `<i>To unlock full access to this bot, please join the ${count === 1 ? 'channel' : 'channels'} below.</i>`;
+  const sectionTitle = count === 1
+    ? (showStatus ? 'Still Required' : 'Required Channel')
+    : (showStatus ? `Still Required (${count})` : `Required Channels (${count})`);
+  const footer = showStatus
+    ? `<i>👉 Once done, tap <b>I've Joined — Verify</b> again.</i>`
+    : `<b>Quick Steps</b>\n1️⃣ Tap the button${count === 1 ? '' : 's'} below to ${hasRequestMode ? 'join / request' : 'join'}\n2️⃣ Return here and tap <b>I've Joined — Verify</b>\n\n<i>✨ Access unlocks automatically once verified.</i>`;
+
   return {
-    text: `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>Then tap ✅ I Joined — Verify.</i>`,
+    text: `${heading}\n━━━━━━━━━━━━━━━━━━━━\n\n${intro}\n\n<blockquote><b>${sectionTitle}</b>\n\n${labels}</blockquote>\n\n${footer}`,
     extra: { parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } },
   };
 }
@@ -63,6 +83,7 @@ export function createMainBot(config, logger, pool) {
   const bot = new Telegraf(config.mainBotToken);
   const pendingStarts = createPendingStarts();
   if (config.backupService) registerDatabaseCommands(bot, config, config.backupService);
+  registerLogChannelCommands(bot, config, pool, logger);
   bot.use(async (ctx, next) => {
     if (ctx.chat?.type && ctx.chat.type !== 'private' && !ctx.chatJoinRequest && !isAdmin(ctx.from?.id, config.adminIds)) {
       return;
@@ -72,6 +93,9 @@ export function createMainBot(config, logger, pool) {
         const res = await upsertTelegramUser(pool, ctx.from);
         ctx.state = ctx.state ?? {};
         ctx.state.isNewTelegramUser = Boolean(res?.isNewUser);
+        if (res?.isNewUser) {
+          void postBotLog(ctx.telegram, pool, { type: 'user_joined', source: 'main_bot', user: ctx.from }, logger).catch(() => {});
+        }
       } catch (error) {
         logger?.warn?.({ userId: ctx.from.id, error: error.message }, 'Main Bot user upsert failed');
       }
@@ -129,7 +153,7 @@ export function createMainBot(config, logger, pool) {
           await ctx.editMessageText('✅ Subscription verification passed!').catch(() => {});
           return controlCenter.resumeStart(ctx, pending.payload, pending.isNewUser);
         }
-        const msg = '✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — tap below to open FileStore! 🚀';
+        const msg = '✅ <b>Verified &amp; Unlocked!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n<i>All required channels are confirmed. Tap below to open FileStore! 🚀</i>';
         const extra = {
           parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [[{ text: '🎛 Main Menu', callback_data: 'cc:home' }]] },
@@ -225,6 +249,12 @@ export function createMainBot(config, logger, pool) {
         userTelegramId: req.from.id,
         inviteLink: req.invite_link?.invite_link ?? null,
       });
+      void postBotLog(ctx.telegram, pool, {
+        type: 'force_sub_join_request',
+        user: req.from,
+        chatId: req.chat.id,
+        channelTitle: req.chat.title ?? null,
+      }, logger).catch(() => {});
     } catch (error) {
       logger?.warn?.({ chatId: req.chat.id, userId: req.from.id, error: error.message }, 'Failed to record Main Bot force-sub join request');
     }

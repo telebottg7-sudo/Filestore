@@ -48,11 +48,11 @@ test('checkpoint provider remains blocked until a verifier is configured', async
   assert.equal(result.reason, 'provider_verification_not_supported');
 });
 
-test('callback-only providers cannot unlock checkpoint access', async () => {
+test('callback providers are eligible for checkpoint rotation while unverified stays blocked', async () => {
   const pool = {
     query: async (sql) => {
       if (sql.includes('FROM shortener_providers')) return { rowCount: 2, rows: [
-        { id: 20, name: 'Callback only', verification_mode: 'unverified' },
+        { id: 20, name: 'Callback ready', verification_mode: 'callback' },
         { id: 21, name: 'Unverified', verification_mode: 'unverified' },
       ] };
       if (sql.includes('FROM user_checkpoint_state')) return { rowCount: 0, rows: [] };
@@ -61,9 +61,9 @@ test('callback-only providers cannot unlock checkpoint access', async () => {
   };
   const result = await getCheckpointRequirement(pool, 5678);
   assert.equal(result.required, true);
-  assert.equal(result.blocked, true);
-  assert.equal(result.reason, 'provider_verification_not_supported');
-  assert.deepEqual(result.candidates, []);
+  assert.equal(result.blocked, undefined);
+  assert.equal(result.provider.id, 20);
+  assert.deepEqual(result.candidates.map((p) => p.id), [20]);
 });
 
 test('checkpoint rotation skips unverified providers and counts only eligible providers', async () => {
@@ -152,7 +152,7 @@ test('parseShortenerInput handles base_url|api_key and multiple shorteners clean
   assert.equal(first.name, 'shrinkme.io');
   assert.equal(first.baseUrl, 'https://shrinkme.io');
   assert.equal(first.apiEndpoint, 'https://shrinkme.io/api');
-  assert.equal(first.verificationMode, 'unverified');
+  assert.equal(first.verificationMode, 'callback');
   assert.equal(first.enabled, false);
 
   const duplicateHost = parseShortenerInput('https://shrinkme.io|another_key_2', [{ name: 'shrinkme.io' }]);
@@ -251,3 +251,113 @@ test('createCheckpointChallenge decrypts API key, persists session hash, and cal
   assert.match(challenge.destinationUrl, /^https:\/\/t\.me\/FileDeliveryBot\?start=chk_/);
   assert.equal(queries.length, 1);
 });
+
+test('applyVerifiedCheckpoint enforces anti-bypass user binding, scope binding, wait time, and single-use replay', async () => {
+  const token = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+
+  function createMockPool(sessionOverrides = {}) {
+    const state = {
+      session: {
+        id: 1,
+        user_telegram_id: 111,
+        provider_id: 7,
+        status: 'pending',
+        issued_at: new Date(Date.now() - 30_000),
+        expires_at: new Date(Date.now() + 10 * 60_000),
+        checkpoint_minutes: 60,
+        provider_name: 'ShrinkMe',
+        owner_telegram_id: 500,
+        ...sessionOverrides,
+      },
+      queries: [],
+      upserted: false,
+    };
+    const client = {
+      query: async (sql, params) => {
+        state.queries.push({ sql, params });
+        if (sql.includes('SELECT s.id')) {
+          return params[0] === tokenHash ? { rowCount: 1, rows: [{ ...state.session }] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("SET status = 'verified'")) {
+          state.session.status = 'verified';
+          return { rowCount: 1, rows: [] };
+        }
+        if (sql.includes("SET status = 'expired'")) {
+          state.session.status = 'expired';
+          return { rowCount: 1, rows: [] };
+        }
+        if (sql.includes('INSERT INTO creator_checkpoint_states') || sql.includes('INSERT INTO user_checkpoint_state')) {
+          state.upserted = true;
+          return { rowCount: 1, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      },
+      release() {},
+    };
+    return {
+      state,
+      connect: async () => client,
+    };
+  }
+
+  // Wrong user cannot claim or burn victim's session
+  const wrongUserPool = createMockPool();
+  await assert.rejects(
+    applyVerifiedCheckpoint(wrongUserPool, token, 'callback', { userId: 999, ownerId: 500, minWaitSeconds: 15 }),
+    (err) => err.code === 'USER_MISMATCH',
+  );
+  assert.equal(wrongUserPool.state.session.status, 'pending');
+  assert.equal(wrongUserPool.state.upserted, false);
+
+  // Wrong creator bot scope cannot claim another creator's token
+  const wrongScopePool = createMockPool();
+  await assert.rejects(
+    applyVerifiedCheckpoint(wrongScopePool, token, 'callback', { userId: 111, ownerId: 600, minWaitSeconds: 15 }),
+    (err) => err.code === 'SCOPE_MISMATCH',
+  );
+  assert.equal(wrongScopePool.state.session.status, 'pending');
+
+  // Instant completion (< minWaitSeconds) fails with TOO_FAST without burning the session
+  const tooFastPool = createMockPool({ issued_at: new Date(Date.now() - 3_000) });
+  await assert.rejects(
+    applyVerifiedCheckpoint(tooFastPool, token, 'callback', { userId: 111, ownerId: 500, minWaitSeconds: 15 }),
+    (err) => err.code === 'TOO_FAST' && err.remainingSeconds >= 10,
+  );
+  assert.equal(tooFastPool.state.session.status, 'pending');
+
+  // Legitimate user after min wait succeeds once, replay fails
+  const okPool = createMockPool();
+  const verified = await applyVerifiedCheckpoint(okPool, token, 'callback', { userId: 111, ownerId: 500, minWaitSeconds: 15 });
+  assert.equal(verified.userId, 111);
+  assert.equal(verified.providerName, 'ShrinkMe');
+  assert.equal(okPool.state.session.status, 'verified');
+  assert.equal(okPool.state.upserted, true);
+
+  await assert.rejects(
+    applyVerifiedCheckpoint(okPool, token, 'callback', { userId: 111, ownerId: 500, minWaitSeconds: 15 }),
+    (err) => err.code === 'NOT_PENDING',
+  );
+});
+
+test('shortenUrlWithProvider blocks unsafe redirect targets', async () => {
+  const provider = {
+    name: 'ShrinkMe',
+    api_endpoint: 'https://shrinkme.io/api',
+    api_key_param: 'api',
+    target_url_param: 'url',
+    response_url_path: 'shortenedUrl',
+    response_format: 'json',
+  };
+  const redirectFetch = async () => ({
+    ok: false,
+    status: 302,
+    headers: { get: (name) => (name.toLowerCase() === 'location' ? 'http://127.0.0.1/secret' : null) },
+    text: async () => '',
+  });
+  await assert.rejects(
+    shortenUrlWithProvider(provider, 'https://t.me/TestBot?start=chk_123', 'key_abc', redirectFetch),
+    /HTTPS/,
+  );
+});
+

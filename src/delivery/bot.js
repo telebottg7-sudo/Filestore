@@ -12,8 +12,9 @@ import { checkForceSubscription } from '../access/force-subscription.js';
 import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
 import { upsertTelegramUser } from '../access/user-repository.js';
 import { trackDeliveryBotUser } from '../web/user-management-repository.js';
+import { postBotLog } from '../bot/log-channel.js';
 import { evaluateAccess } from '../access/access-manager.js';
-import { getCheckpointRequirement, createCheckpointChallenge } from '../access/checkpoint-engine.js';
+import { getCheckpointRequirement, createCheckpointChallenge, applyVerifiedCheckpoint, DEFAULT_MIN_VERIFY_SECONDS } from '../access/checkpoint-engine.js';
 import { getPaidFileLink, requestPaidFilePurchase, hasPaidFileEntitlement } from '../paid-files/repository.js';
 import { listPremiumPlans, getPremiumPlanById } from '../premium/repository.js';
 import { sendStarsInvoice, handleStarsPreCheckout, handleStarsSuccessfulPayment, getTelegramStarsPrice } from '../payments/telegram-stars.js';
@@ -55,20 +56,62 @@ async function getStarsConfig(pool) {
 function getMissingSubscriptionMarkup(missing, ownerId = null) {
   const rows = missing.slice(0, 20).map((channel) => {
     const prefix = channel.mode === 'request' ? '📩 Request to Join ' : '📢 Join ';
-    return [Markup.button.url(prefix + String(channel.title ?? 'channel').slice(0, 36), channel.join_url)];
+    return [Markup.button.url(prefix + String(channel.title ?? 'channel').slice(0, 34), channel.join_url)];
   });
   const cb = ownerId ? `fs_verify:${ownerId}` : 'fs_verify';
-  rows.push([Markup.button.callback('✅ I Joined — Verify', cb)]);
+  rows.push([Markup.button.callback("✅ I've Joined — Verify", cb)]);
   return Markup.inlineKeyboard(rows);
 }
 
 function formatMissingForceSubLines(missing, { showStatus = false } = {}) {
-  return missing.slice(0, 20).map((channel) => {
+  return missing.slice(0, 20).map((channel, index) => {
     const badge = channel.mode === 'request' ? '📩' : '📢';
-    const modeHint = channel.mode === 'request' ? ' <i>(Request to Join)</i>' : '';
-    const errHint = showStatus && channel.checkStatus === 'check_failed' ? ' <i>(verification temporarily unavailable)</i>' : '';
-    return `• ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
+    const modeHint = channel.mode === 'request' ? ' <i>• Request to Join</i>' : '';
+    const errHint = showStatus && channel.checkStatus === 'check_failed'
+      ? ' <i>• check temporarily unavailable</i>'
+      : '';
+    return `${index + 1}. ${badge} <b>${escapeHtml(channel.title ?? channel.telegram_chat_id)}</b>${modeHint}${errHint}`;
   }).join('\n');
+}
+
+function formatForceSubCard(missing, { showStatus = false, footerNote = null } = {}) {
+  const list = missing.slice(0, 20);
+  const count = list.length;
+  const hasRequestMode = list.some((c) => c.mode === 'request');
+  const labels = formatMissingForceSubLines(list, { showStatus });
+  const heading = showStatus
+    ? '⏳ <b>Almost There — Still Missing</b>'
+    : '🔐 <b>Channel Subscription Required</b>';
+  const intro = showStatus
+    ? `<i>Please complete the remaining ${count === 1 ? 'channel' : 'channels'} below to continue.</i>`
+    : hasRequestMode
+      ? `<i>To unlock access, join or send a join request to the ${count === 1 ? 'channel' : 'channels'} below.</i>`
+      : `<i>To unlock access, please join the ${count === 1 ? 'channel' : 'channels'} below.</i>`;
+  const sectionTitle = count === 1
+    ? (showStatus ? 'Still Required' : 'Required Channel')
+    : (showStatus ? `Still Required (${count})` : `Required Channels (${count})`);
+  const footer = showStatus
+    ? `<i>👉 Once done, tap <b>I've Joined — Verify</b> again.</i>`
+    : `<b>Quick Steps</b>\n1️⃣ Tap the button${count === 1 ? '' : 's'} below to ${hasRequestMode ? 'join / request' : 'join'}\n2️⃣ Return here and tap <b>I've Joined — Verify</b>\n\n<i>✨ ${escapeHtml(footerNote || 'Access unlocks automatically once verified.')}</i>`;
+  return `${heading}\n━━━━━━━━━━━━━━━━━━━━\n\n${intro}\n\n<blockquote><b>${sectionTitle}</b>\n\n${labels}</blockquote>\n\n${footer}`;
+}
+
+function formatAccessDuration(minutes) {
+  const total = Math.max(1, Math.round(Number(minutes) || 1440));
+  if (total % 1440 === 0) {
+    const days = total / 1440;
+    return days === 1 ? '24 hours' : `${days} days`;
+  }
+  if (total % 60 === 0) {
+    const hours = total / 60;
+    return hours === 1 ? '1 hour' : `${hours} hours`;
+  }
+  if (total > 60) {
+    const hours = Math.floor(total / 60);
+    const rem = total % 60;
+    return `${hours}h ${rem}m`;
+  }
+  return `${total} min`;
 }
 
 async function logForceSubEvent(pool, logger, eventType, userId, result) {
@@ -80,17 +123,15 @@ async function logForceSubEvent(pool, logger, eventType, userId, result) {
 }
 
 
-async function enforceForceSub(ctx, telegram, pool, userId, logger, promptSuffix = 'Then tap ✅ I Joined — Verify.', ownerId = null, fallbackTelegram = null) {
+async function enforceForceSub(ctx, telegram, pool, userId, logger, promptSuffix = 'Access unlocks automatically once verified.', ownerId = null, fallbackTelegram = null) {
   const forceSub = await checkForceSubscription(telegram, pool, userId, ownerId ?? null, { fallbackTelegram });
   await logForceSubEvent(pool, logger, forceSub.passed ? 'force_sub_verified' : 'force_sub_blocked', userId, forceSub);
   if (!forceSub.passed) {
-    const labels = formatMissingForceSubLines(forceSub.missing);
-    const hasRequestMode = forceSub.missing.some((c) => c.mode === 'request');
-    const actionPrompt = hasRequestMode
-      ? 'Please join / send a join request to the channel(s) below to unlock access:'
-      : 'Please join the required channel(s) below to unlock access:';
+    const footerNote = ctx.state?.rememberPendingStart
+      ? 'Join and tap Verify to continue automatically.'
+      : promptSuffix;
     const sent = await ctx.reply(
-      `🔒 <b>Channel Subscription Required</b>\n━━━━━━━━━━━━━━━━━━\n\n${actionPrompt}\n\n${labels}\n\n👉 <i>${escapeHtml(ctx.state?.rememberPendingStart ? 'Join and tap Verify to continue automatically.' : promptSuffix)}</i>`,
+      formatForceSubCard(forceSub.missing, { footerNote }),
       { ...HTML, ...getMissingSubscriptionMarkup(forceSub.missing, ownerId) },
     );
     ctx.state?.rememberPendingStart?.(ownerId, sent?.message_id);
@@ -119,7 +160,10 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
       let lastError = null;
       for (const candidate of candidates) {
         try {
-          challenge = await createCheckpointChallenge(pool, config, userId, candidate, botUsername);
+          challenge = await createCheckpointChallenge(pool, config, userId, candidate, botUsername, fetch, {
+            expirePrevious: false,
+            ownerId: ownerId ?? null,
+          });
           break;
         } catch (error) {
           lastError = error;
@@ -127,8 +171,9 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
         }
       }
       if (challenge) {
+        ctx.state?.rememberCheckpointPayload?.(ownerId ?? null);
         const kbRows = [
-          [Markup.button.url(`🔗 Verify via ${String(challenge.provider.name).slice(0, 24)}`, challenge.shortUrl)],
+          [Markup.button.url('🔗 Verify Now', challenge.shortUrl)],
         ];
         let hasCreatorPlans = false;
         if (ownerId !== null && ownerId !== undefined) {
@@ -150,18 +195,24 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
             }
           } catch {}
         }
+        const durationLabel = formatAccessDuration(challenge.provider.checkpoint_minutes ?? 1440);
         await ctx.reply(
           [
             '🔐 <b>Quick Verification Required</b>',
-            '━━━━━━━━━━━━━━━━━━',
+            '━━━━━━━━━━━━━━━━━━━━',
             '',
-            `🌐 <b>Provider:</b> ${escapeHtml(challenge.provider.name)}${access.total > 1 ? ` (<b>Step ${access.step}/${access.total}</b>)` : ''}`,
-            `⏳ <b>Access Duration:</b> ${challenge.provider.checkpoint_minutes ?? 1440} minute(s)`,
+            access.total > 1
+              ? `<i>Complete step <b>${access.step} of ${access.total}</b> to unlock your file.</i>`
+              : '<i>Complete one quick step to unlock your file.</i>',
+            `⏳ <b>Access:</b> ${escapeHtml(durationLabel)}`,
             '',
-            '👇 <i>Tap the button below, complete the quick step, and return here to unlock free delivery!</i>',
+            '<blockquote>1️⃣ Tap <b>Verify Now</b> below',
+            '2️⃣ Finish the verification step',
+            '3️⃣ Return here — your file unlocks automatically</blockquote>',
+            '',
             hasCreatorPlans
-              ? '💎 <i>Tip: Tap <b>Creator Premium</b> below (or /premium) to skip verification checkpoints.</i>'
-              : '💎 <i>Tip: Upgrade with /premium to skip verification checkpoints.</i>',
+              ? '💎 <i>Tip: Tap <b>Creator Premium</b> below (or /premium) to skip verification.</i>'
+              : '💎 <i>Tip: Upgrade with /premium to skip verification.</i>',
           ].join('\n'),
           {
             ...HTML,
@@ -170,13 +221,14 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
         );
       } else {
         await ctx.reply(
-          `⚠️ Could not generate verification link (${lastError?.message ?? 'shortener unavailable'}). Please try again shortly.`,
+          '⚠️ Could not generate a verification link right now. Please try again in a moment.',
         );
       }
     } else if (access.reason === 'checkpoint_provider_unavailable' || access.reason === 'checkpoint_verification_unavailable') {
-      await ctx.reply('⚠️ Checkpoint verification is unavailable right now. Access remains locked; please try later.');
+      await ctx.reply('⚠️ Verification is temporarily unavailable right now. Please try again later.');
     } else {
-      await ctx.reply('❌ Access check failed (' + access.reason + '). Please try again later.');
+      logger?.warn?.({ userId, reason: access.reason }, 'Access check denied');
+      await ctx.reply('❌ Could not verify access right now. Please try again later.');
     }
     return { allowed: false, paidEntitled };
   }
@@ -187,12 +239,11 @@ async function showForceSubStatus(ctx, telegram, pool, userId, logger, ownerId =
   const result = await checkForceSubscription(telegram, pool, userId, ownerId ?? null, { fallbackTelegram });
   await logForceSubEvent(pool, logger, result.passed ? 'force_sub_verified' : 'force_sub_blocked', userId, result);
   if (result.passed) {
-    await ctx.reply('✅ <b>Subscription Check Passed!</b>\n\nAll required channels are joined — you are good to go! 🚀', HTML);
+    await ctx.reply('✅ <b>Verified &amp; Unlocked!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n<i>All required channels are confirmed — you are good to go! 🚀</i>', HTML);
     return result;
   }
-  const labels = formatMissingForceSubLines(result.missing, { showStatus: true });
   await ctx.reply(
-    `🔒 <b>Join Required Channels First</b>\n━━━━━━━━━━━━━━━━━━\n\n${labels}\n\n👉 <i>Join or request to join the channel(s) above, then tap Verify.</i>`,
+    formatForceSubCard(result.missing, { showStatus: true }),
     { ...HTML, ...getMissingSubscriptionMarkup(result.missing, ownerId) },
   );
   return result;
@@ -203,6 +254,57 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   const bot = new Telegraf(token);
   const pendingUtrInputs = new Map();
   const pendingStarts = createPendingStarts();
+  const pendingCheckpointPayloads = new Map();
+  const checkpointVerifyAttempts = new Map();
+  const CHECKPOINT_RATE_WINDOW_MS = 60 * 1000;
+  const CHECKPOINT_RATE_MAX_ATTEMPTS = 8;
+
+  function allowCheckpointAttempt(userId) {
+    const key = String(userId);
+    const now = Date.now();
+    if (checkpointVerifyAttempts.size > 5000) {
+      for (const [k, v] of checkpointVerifyAttempts.entries()) {
+        if (now - v.windowStart > CHECKPOINT_RATE_WINDOW_MS) checkpointVerifyAttempts.delete(k);
+      }
+    }
+    const existing = checkpointVerifyAttempts.get(key);
+    if (!existing || now - existing.windowStart > CHECKPOINT_RATE_WINDOW_MS) {
+      checkpointVerifyAttempts.set(key, { count: 1, windowStart: now });
+      return true;
+    }
+    if (existing.count >= CHECKPOINT_RATE_MAX_ATTEMPTS) return false;
+    existing.count += 1;
+    return true;
+  }
+
+  function rememberCheckpointPayload(userId, payload, ownerId) {
+    if (!payload || /^chk_/i.test(payload)) return;
+    if (pendingCheckpointPayloads.size > 5000) {
+      const now = Date.now();
+      for (const [k, v] of pendingCheckpointPayloads.entries()) {
+        if (v.expiresAt <= now) pendingCheckpointPayloads.delete(k);
+      }
+    }
+    pendingCheckpointPayloads.set(String(userId), {
+      payload,
+      ownerId: ownerId !== null && ownerId !== undefined ? Number(ownerId) : null,
+      expiresAt: Date.now() + 20 * 60 * 1000,
+    });
+  }
+
+  function takeCheckpointPayload(userId, verifiedOwnerId) {
+    const key = String(userId);
+    const entry = pendingCheckpointPayloads.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      pendingCheckpointPayloads.delete(key);
+      return null;
+    }
+    const expectedOwner = verifiedOwnerId !== null && verifiedOwnerId !== undefined ? Number(verifiedOwnerId) : null;
+    if (entry.ownerId !== expectedOwner) return null;
+    pendingCheckpointPayloads.delete(key);
+    return entry.payload;
+  }
   let worker;
   let broadcastWorker;
   let autoDeleteWorker;
@@ -252,8 +354,17 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   bot.use(async (ctx, next) => {
     if (ctx.chatJoinRequest) return next();
     if (ctx.from && workerScope.deliveryBotId) {
-      try { await trackDeliveryBotUser(pool, workerScope.deliveryBotId, ctx.from); }
-      catch (error) { logger.warn({ userId: ctx.from.id, error: error.message }, 'Delivery bot user tracking failed'); }
+      try {
+        const tracked = await trackDeliveryBotUser(pool, workerScope.deliveryBotId, ctx.from);
+        if (tracked?.isNewUser) {
+          void postBotLog(fallbackTelegram ?? bot.telegram, pool, {
+            type: 'user_joined',
+            source: 'delivery_bot',
+            botUsername: ctx.botInfo?.username ?? bot.botInfo?.username ?? botMeta.username ?? null,
+            user: ctx.from,
+          }, logger).catch(() => {});
+        }
+      } catch (error) { logger.warn({ userId: ctx.from.id, error: error.message }, 'Delivery bot user tracking failed'); }
     }
     if (isAdmin(ctx.from?.id, config.adminIds)) return next();
     const command = ctx.message?.text?.trim().split(/\s+/)[0]?.split('@')[0] ?? '';
@@ -289,6 +400,12 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
         inviteLink: req.invite_link?.invite_link ?? null,
         deliveryBotId: workerScope.deliveryBotId,
       });
+      void postBotLog(fallbackTelegram ?? bot.telegram, pool, {
+        type: 'force_sub_join_request',
+        user: req.from,
+        chatId: req.chat.id,
+        channelTitle: req.chat.title ?? null,
+      }, logger).catch(() => {});
     } catch (error) {
       logger?.warn?.({ chatId: req.chat.id, userId: req.from.id, error: error.message }, 'Failed to record Delivery Bot force-sub join request');
     }
@@ -749,7 +866,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     const payload = String(payloadOverride ?? ctx.startPayload ?? getCommandArgs(ctx)[0] ?? '').trim();
     pendingStarts.clear(ctx.from.id);
     ctx.state ??= {};
-    if (!ctx.chat?.type || ctx.chat.type === 'private') ctx.state.rememberPendingStart = (ownerScope, messageId) => pendingStarts.remember(ctx.from.id, { payload, ownerScope, messageId });
+    if (!ctx.chat?.type || ctx.chat.type === 'private') {
+      ctx.state.rememberPendingStart = (ownerScope, messageId) => pendingStarts.remember(ctx.from.id, { payload, ownerScope, messageId });
+      ctx.state.rememberCheckpointPayload = (ownerScope) => rememberCheckpointPayload(ctx.from.id, payload, ownerScope);
+    }
     if (!payload) {
       const adminCaller = Array.isArray(config?.adminIds) && config.adminIds.length > 0 && isAdmin(ctx.from.id, config.adminIds);
       if (!adminCaller) {
@@ -829,7 +949,62 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
 
     try {
       if (/^chk_/i.test(payload)) {
-        return ctx.reply('⚠️ Checkpoint verification is currently unavailable. A shortener redirect alone cannot prove completion, so access has not been unlocked. Please try again later.');
+        const rawToken = payload.slice(4).trim();
+        if (!allowCheckpointAttempt(ctx.from.id)) {
+          return ctx.reply('⏳ Too many verification attempts. Please wait a minute and try again.');
+        }
+        if (!/^[A-Za-z0-9_-]{32,128}$/.test(rawToken)) {
+          return ctx.reply('❌ Invalid or expired verification link. Please open your file link again to get a fresh one.');
+        }
+        try {
+          const verified = await applyVerifiedCheckpoint(pool, rawToken, 'callback', {
+            userId: ctx.from.id,
+            ownerId: botOwnerScope !== null ? Number(botOwnerScope) : undefined,
+            minWaitSeconds: DEFAULT_MIN_VERIFY_SECONDS,
+            expireOtherPending: true,
+          });
+          await pool.query(
+            'INSERT INTO activity_logs (event_type, actor_telegram_id, target_telegram_id, details) VALUES ($1, $2, $2, $3::jsonb)',
+            ['checkpoint_verified', ctx.from.id, JSON.stringify({ providerId: verified.providerId, providerName: verified.providerName, ownerTelegramId: verified.ownerTelegramId })],
+          ).catch(() => {});
+          const resumePayload = takeCheckpointPayload(ctx.from.id, verified.ownerTelegramId);
+          await ctx.reply(
+            [
+              '✅ <b>Verified &amp; Unlocked!</b>',
+              '━━━━━━━━━━━━━━━━━━━━',
+              '',
+              `⏳ <b>Access:</b> ${escapeHtml(formatAccessDuration(verified.checkpointMinutes))}`,
+              resumePayload ? '\n🚀 <i>Delivering your file now...</i>' : '\n👉 <i>You can now open your file link!</i>',
+            ].join('\n'),
+            HTML,
+          );
+          if (resumePayload) {
+            return await handleStart(ctx, resumePayload);
+          }
+          return;
+        } catch (error) {
+          const code = error?.code ?? 'UNKNOWN';
+          if (code === 'TOO_FAST') {
+            return ctx.reply(
+              '⏳ <b>Hold on!</b> Verification didn\'t finish properly.\n\nPlease complete the verification link and try again in a few seconds.',
+              HTML,
+            );
+          }
+          logger.warn(
+            { userId: ctx.from?.id, code, error: String(error?.message ?? ''), botOwnerScope, tokenLen: rawToken.length },
+            'Checkpoint verification rejected',
+          );
+          if (code === 'EXPIRED') {
+            return ctx.reply('⌛ This verification link has expired. Please open your file link again to get a fresh one.');
+          }
+          if (code === 'NOT_PENDING') {
+            return ctx.reply('♻️ This verification link was already used. Open your file link again if you need a new one.');
+          }
+          if (['NOT_FOUND', 'USER_MISMATCH', 'SCOPE_MISMATCH', 'INVALID_TOKEN'].includes(code)) {
+            return ctx.reply('❌ Invalid or expired verification link. Please open your file link again to get a fresh one.');
+          }
+          return ctx.reply('⚠️ Verification is temporarily unavailable right now. Please try again in a moment.');
+        }
       }
       if (/^paid_/i.test(payload)) {
         return await openPaidFileCheckout(ctx, payload.slice(5), { deliverIfAlreadyPaid: true });
@@ -1063,12 +1238,11 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
           await ctx.editMessageText('✅ Subscription verification passed!').catch(() => {});
           return handleStart(ctx, pending.payload);
         }
-        try { await ctx.editMessageText('✅ <b>Subscription verification passed!</b>\n\nAll required channels are verified — open your link again to receive your files! 🚀', HTML); } catch {}
+        try { await ctx.editMessageText('✅ <b>Verified &amp; Unlocked!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n<i>All required channels are verified — open your link again to receive your files! 🚀</i>', HTML); } catch {}
       } else {
-        const labels = formatMissingForceSubLines(result.missing, { showStatus: true });
         try {
           await ctx.editMessageText(
-            `🔒 <b>Some channels are still missing:</b>\n\n${labels}\n\n👉 <i>Join or request to join them and tap Verify again.</i>`,
+            formatForceSubCard(result.missing, { showStatus: true }),
             { ...HTML, ...getMissingSubscriptionMarkup(result.missing, ownerScope) },
           );
         } catch {}
@@ -1470,12 +1644,22 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
   bot.command('checkpoint_status', async (ctx) => {
     try {
       await upsertTelegramUser(pool, ctx.from);
-      const setting = await pool.query("SELECT value FROM app_settings WHERE key = 'checkpoint_enabled' LIMIT 1");
-      if (!setting.rowCount || setting.rows[0].value !== true) return ctx.reply('🟢 Checkpoint enforcement is currently <b>OFF</b>.', HTML);
-      const requirement = await getCheckpointRequirement(pool, ctx.from.id);
+      let enabled = false;
+      if (botOwnerScope !== null && botOwnerScope !== undefined) {
+        const setting = await pool.query(
+          'SELECT checkpoint_enabled FROM user_creator_settings WHERE user_telegram_id = $1 LIMIT 1',
+          [Number(botOwnerScope)],
+        );
+        enabled = setting.rowCount ? setting.rows[0].checkpoint_enabled === true : false;
+      } else {
+        const setting = await pool.query("SELECT value FROM app_settings WHERE key = 'checkpoint_enabled' LIMIT 1");
+        enabled = setting.rowCount ? (setting.rows[0].value === true || setting.rows[0].value === 'true') : false;
+      }
+      if (!enabled) return ctx.reply('🟢 Checkpoint enforcement is currently <b>OFF</b>.', HTML);
+      const requirement = await getCheckpointRequirement(pool, ctx.from.id, botOwnerScope);
       if (requirement.reason === 'checkpoint_active') return ctx.reply(`✅ <b>Checkpoint Active</b>\n⏳ Unlocked until: ${escapeHtml(new Date(requirement.expiresAt).toLocaleString())}`, HTML);
       if (requirement.reason === 'no_active_providers') return ctx.reply('🟢 No active checkpoint providers. Checkpoints are not currently required.');
-      if (requirement.blocked) return ctx.reply(`⚠️ Checkpoint provider <b>${escapeHtml(requirement.provider?.name ?? 'unknown')}</b> is unverified. Admin needs to configure verification mode.`, HTML);
+      if (requirement.blocked) return ctx.reply(`⚠️ Checkpoint provider <b>${escapeHtml(requirement.provider?.name ?? 'unknown')}</b> is unverified. Admin needs to enable it or configure verification mode.`, HTML);
       return ctx.reply(
         `🔐 <b>Checkpoint Required</b>\n━━━━━━━━━━━━━━━━━━\n\n🌐 <b>Provider:</b> ${escapeHtml(requirement.provider.name)} (${requirement.step}/${requirement.total})\n\n👉 <i>Open a file link to complete verification.</i>`,
         HTML,

@@ -1,3 +1,5 @@
+import { postBotLog } from '../../bot/log-channel.js';
+
 // Platform-owner withdrawal administration API routes.
 export async function handleOwnerWithdrawalRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody, listWithdrawalRequests, getWithdrawalRequestById, approveWithdrawalPaid, rejectWithdrawalRefund, notifyWithdrawalOutcome, buildWithdrawalUpiUri, generateWithdrawalQrDataUrl, logger }) {
   const respond = (...args) => { sendJson(...args); return true; };
@@ -70,6 +72,14 @@ export async function handleOwnerWithdrawalRoutes({ req, res, method, pathname, 
             });
             if (state.notifyTelegram && result?.request) {
               void notifyWithdrawalOutcome(state.notifyTelegram, result.request, 'paid', logger).catch(() => {});
+              void postBotLog(state.notifyTelegram, pool, {
+                type: 'withdrawal_paid',
+                withdrawalId: result.request.id,
+                userId: result.request.user_telegram_id,
+                amountMinor: result.request.amount_minor,
+                currency: result.request.currency,
+                payoutReference: result.request.payout_reference,
+              }, logger).catch(() => {});
             }
             return respond(res, 200, { ok: true, withdrawal: result.request });
           }
@@ -78,6 +88,14 @@ export async function handleOwnerWithdrawalRoutes({ req, res, method, pathname, 
           });
           if (state.notifyTelegram && result?.request) {
             void notifyWithdrawalOutcome(state.notifyTelegram, result.request, 'rejected', logger).catch(() => {});
+            void postBotLog(state.notifyTelegram, pool, {
+              type: 'withdrawal_rejected',
+              withdrawalId: result.request.id,
+              userId: result.request.user_telegram_id,
+              amountMinor: result.request.amount_minor,
+              currency: result.request.currency,
+              reason: result.request.admin_note,
+            }, logger).catch(() => {});
           }
           return respond(res, 200, { ok: true, withdrawal: result.request });
         }

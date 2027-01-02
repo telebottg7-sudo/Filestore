@@ -1,3 +1,5 @@
+import { postBotLog } from '../../bot/log-channel.js';
+
 // Creator wallet API endpoints extracted from the panel router.
 export async function handleWalletRoutes({ req, res, method, pathname, auth, pool, state, sendJson, readJsonBody, getCreatorWalletSummary, getUserReferralSummary, getPlatformFeeSettings, MIN_WITHDRAWAL_INR_MINOR, setCreatorPayoutUpi, parseMinorAmount, requestWithdrawal, getWithdrawalRequestById, generateWithdrawalQrDataUrl, notifyAdminsWithdrawalRequest, adminIds, logger }) {
   const respond = (...args) => { sendJson(...args); return true; };
@@ -76,6 +78,16 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
             { username: auth.username, first_name: auth.firstName },
             logger,
           ).catch(() => {});
+          void postBotLog(state.notifyTelegram, pool, {
+            type: 'withdrawal_requested',
+            withdrawalId: result.withdrawal.id,
+            userId: result.withdrawal.user_telegram_id,
+            username: auth.username ?? null,
+            firstName: auth.firstName ?? null,
+            amountMinor: result.withdrawal.amount_minor,
+            currency: result.withdrawal.currency,
+            upiId: result.withdrawal.upi_id,
+          }, logger).catch(() => {});
         }
         const qr=await generateWithdrawalQrDataUrl(result.withdrawal,{firstName:auth.firstName,username:auth.username}).catch(()=>({upiUri:null,qrDataUrl:null}));
         return respond(res, 201, {

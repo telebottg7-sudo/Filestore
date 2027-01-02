@@ -5,7 +5,7 @@ import {
 } from '../web/token-repository.js';
 import { escapeHtml, renderView, safeAnswer } from './telegram-utils.js';
 
-function resolveWebPanelUrl(config) {
+export function resolveWebPanelUrl(config) {
   const raw = String(config?.appUrl ?? process.env.APP_URL ?? '').trim();
   if (!raw) return null;
   try {
@@ -15,6 +15,14 @@ function resolveWebPanelUrl(config) {
     }
   } catch {}
   return null;
+}
+
+function buildPanelLaunchRows(panelUrl) {
+  if (!panelUrl || !panelUrl.startsWith('https://')) return [];
+  return [
+    [{ text: '📱 Open Mini App', web_app: { url: panelUrl } }],
+    [{ text: '🌐 Open in Browser', url: panelUrl }],
+  ];
 }
 
 function formatIsoDate(value) {
@@ -51,13 +59,12 @@ export function registerWebTokenUi(bot, config, logger, pool, hooks = {}) {
       }
       lines.push(
         '',
-        '🔒 <i>For security, your full token is only shown once when generated. Need a new copy or want to lock out old sessions? Tap <b>Regenerate Token</b> below.</i>',
+        panelUrl && panelUrl.startsWith('https://')
+          ? '📱 <i>Tap <b>Open Mini App</b> to sign in automatically inside Telegram — or use your token in a browser.</i>'
+          : '🔒 <i>For security, your full token is only shown once when generated. Need a new copy or want to lock out old sessions? Tap <b>Regenerate Token</b> below.</i>',
       );
 
-      const rows = [];
-      if (panelUrl && panelUrl.startsWith('https://')) {
-        rows.push([{ text: '🌐 Open Web Control Panel', url: panelUrl }]);
-      }
+      const rows = buildPanelLaunchRows(panelUrl);
       rows.push([
         { text: '🔄 Regenerate Token', callback_data: 'cc:webtok_regen_ask' },
         { text: '🗑 Revoke Token', callback_data: 'cc:webtok_revoke_ask' },
@@ -87,17 +94,16 @@ export function registerWebTokenUi(bot, config, logger, pool, hooks = {}) {
     lines.push(
       '',
       '📋 <b>How to use:</b>',
-      '1. Open the FileStore Web Control Panel.',
-      '2. Paste your unique token when prompted — no password or signup needed.',
+      panelUrl && panelUrl.startsWith('https://')
+        ? '1. Tap <b>Open Mini App</b> to launch straight inside Telegram (auto sign-in).'
+        : '1. Open the FileStore Web Control Panel.',
+      '2. For desktop/browser access, paste your unique token when prompted.',
       rotated
         ? '3. Your previous token has been immediately invalidated.'
         : '3. Keep this token private; you can regenerate or revoke it here anytime.',
     );
 
-    const rows = [];
-    if (panelUrl && panelUrl.startsWith('https://')) {
-      rows.push([{ text: '🌐 Open Web Control Panel', url: panelUrl }]);
-    }
+    const rows = buildPanelLaunchRows(panelUrl);
     rows.push([
       { text: '🔄 Regenerate Token', callback_data: 'cc:webtok_regen_ask' },
       { text: '🗑 Revoke Token', callback_data: 'cc:webtok_revoke_ask' },

@@ -276,9 +276,14 @@ export async function handleStarsSuccessfulPayment(pool, ctx, token, logger, adm
     });
     const fulfilled = await applyVerifiedPayment(pool, result.transaction.id, { adminIds });
     await markProviderEvent(pool, event.id, 'processed', result.transaction.id);
+    const logTelegram = notifyTelegram ?? ctx.telegram;
     if (fulfilled.creatorCredit) {
       const { notifyCreatorSale } = await import('../wallet/notifications.js');
-      await notifyCreatorSale(notifyTelegram ?? ctx.telegram, fulfilled.creatorCredit, logger).catch(() => {});
+      await notifyCreatorSale(logTelegram, fulfilled.creatorCredit, logger).catch(() => {});
+    }
+    if (fulfilled.applied && !fulfilled.alreadyApplied) {
+      const { emitPaymentLog } = await import('../bot/log-channel.js');
+      void emitPaymentLog(logTelegram, pool, fulfilled, logger).catch(() => {});
     }
     if (fulfilled.alreadyApplied) {
       await ctx.reply('✅ Your Telegram Stars payment was already processed. Your access is active.');

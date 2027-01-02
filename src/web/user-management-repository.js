@@ -2,9 +2,11 @@ import { parsePositiveInt } from '../utils/validation.js';
 
 export async function trackDeliveryBotUser(pool, botId, user) {
   const id=Number(botId), uid=Number(user?.id);
-  if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(uid)||uid<=0)return;
+  if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(uid)||uid<=0)return { isNewUser: false };
+  const existing = await pool.query('SELECT 1 FROM users WHERE telegram_id = $1 LIMIT 1', [uid]);
   await pool.query(`INSERT INTO users (telegram_id,username,first_name,last_name,language_code) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (telegram_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name,last_name=EXCLUDED.last_name,language_code=EXCLUDED.language_code,last_seen_at=NOW(),updated_at=NOW()`,[uid,user.username??null,user.first_name??null,user.last_name??null,user.language_code??null]);
   await pool.query(`INSERT INTO delivery_bot_user_activity (delivery_bot_id,telegram_user_id) VALUES ($1,$2) ON CONFLICT (delivery_bot_id,telegram_user_id) DO UPDATE SET last_seen_at=NOW(),interaction_count=delivery_bot_user_activity.interaction_count+1`,[id,uid]);
+  return { isNewUser: !existing.rowCount };
 }
 
 export async function listPanelUsers(pool,{isOwner,userId,q='',botId=''}={}){

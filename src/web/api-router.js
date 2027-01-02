@@ -16,6 +16,14 @@ import {
   verifyAccessToken,
 } from './token-repository.js';
 import {
+  createMiniAppSessionToken,
+  isMiniAppSessionToken,
+  resolveMiniAppSigningKey,
+  resolveMiniAppUrl,
+  verifyMiniAppSessionToken,
+  verifyTelegramInitData,
+} from './telegram-webapp-auth.js';
+import {
   listShareLinks,
   renameShareLink,
   setShareLinkEnabled,
@@ -48,6 +56,8 @@ import {
   decryptShortenerApiKey,
   markShortenerTest,
   setShortenerEnabled,
+  setShortenerVerificationMode,
+  syncCheckpointEnabledWithProviders,
   setShortenerPriority,
   setShortenerDuration,
   removeShortenerProvider,
@@ -292,8 +302,61 @@ export async function handlePanelApiRequest(req, res, state, logger) {
     return sendJson(res, 200, {
       app: 'FileStore',
       botUsername: state.botUsername ?? null,
+      miniAppEnabled: Boolean(config.mainBotToken && resolveMiniAppUrl(config)),
       mode: state.database === 'connected' && state.telegram === 'connected' ? 'live' : 'standby',
     });
+  }
+
+  // Telegram Mini App authentication endpoint (verifies signed initData server-side)
+  if (method === 'POST' && pathname === '/api/panel/auth/telegram') {
+    if (isRateLimited(ip)) {
+      return sendJson(res, 429, { error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.' });
+    }
+    const botToken = String(config.mainBotToken ?? '').trim();
+    if (!botToken) {
+      return sendJson(res, 503, { error: 'Telegram Mini App sign-in is not available right now.' });
+    }
+    try {
+      const body = await readJsonBody(req);
+      const initData = String(body.initData ?? '').trim();
+      const verified = verifyTelegramInitData(initData, botToken);
+      if (!verified) {
+        recordAuthFailure(ip);
+        return sendJson(res, 401, { error: 'Could not verify your Telegram session. Please reopen the Mini App from the bot.' });
+      }
+      await pool.query(
+        `INSERT INTO users (telegram_id, username, first_name)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (telegram_id) DO UPDATE SET
+           username = COALESCE(EXCLUDED.username, users.username),
+           first_name = COALESCE(EXCLUDED.first_name, users.first_name)`,
+        [verified.userId, verified.username, verified.firstName],
+      ).catch(() => {});
+
+      const signingKey = resolveMiniAppSigningKey(config);
+      const sessionToken = createMiniAppSessionToken(verified, signingKey);
+      const auth = verifyMiniAppSessionToken(sessionToken, signingKey, adminIds);
+      clearAuthFailures(ip);
+      return sendJson(res, 200, {
+        authenticated: true,
+        authMode: 'telegram_webapp',
+        token: sessionToken,
+        user: {
+          userId: auth.userId,
+          username: auth.username,
+          firstName: auth.firstName,
+          role: auth.role,
+          isOwner: auth.isOwner,
+          authMode: 'telegram_webapp',
+          tokenPrefix: auth.tokenPrefix,
+          rotatedAt: null,
+          lastUsedAt: null,
+        },
+        botUsername: state.botUsername ?? null,
+      });
+    } catch (error) {
+      return sendJson(res, error.statusCode || 400, { error: error.message });
+    }
   }
 
   // Token authentication endpoint
@@ -312,12 +375,14 @@ export async function handlePanelApiRequest(req, res, state, logger) {
       clearAuthFailures(ip);
       return sendJson(res, 200, {
         authenticated: true,
+        authMode: 'token',
         user: {
           userId: auth.userId,
           username: auth.username,
           firstName: auth.firstName,
           role: auth.role,
           isOwner: auth.isOwner,
+          authMode: 'token',
           tokenPrefix: auth.tokenPrefix,
           rotatedAt: auth.rotatedAt,
           lastUsedAt: auth.lastUsedAt,
@@ -330,14 +395,17 @@ export async function handlePanelApiRequest(req, res, state, logger) {
   }
 
   // All remaining /api/panel/* routes require a valid Authorization: Bearer token
+  // (either a /token access token or a server-signed Telegram Mini App session token)
   if (isRateLimited(ip)) {
     return sendJson(res, 429, { error: 'Too many failed token attempts. Please wait a few minutes.' });
   }
   const bearer = extractBearerToken(req);
-  const auth = await verifyAccessToken(pool, bearer, adminIds);
+  const auth = isMiniAppSessionToken(bearer)
+    ? verifyMiniAppSessionToken(bearer, resolveMiniAppSigningKey(config), adminIds)
+    : await verifyAccessToken(pool, bearer, adminIds);
   if (!auth) {
     recordAuthFailure(ip);
-    return sendJson(res, 401, { error: 'Authentication required. Enter your unique bot token.' });
+    return sendJson(res, 401, { error: 'Authentication required. Open the Mini App from Telegram or enter your bot token.' });
   }
   clearAuthFailures(ip);
 
@@ -369,7 +437,7 @@ export async function handlePanelApiRequest(req, res, state, logger) {
     if (await handleFileRoutes({ res, method, pathname, parsedUrl, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode })) return;
 
 // Shortener API routes are handled by the dedicated module.
-    if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
+    if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
 
     // Channel API routes are handled by the dedicated module.
     if (await handleChannelRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, sendJson, readJsonBody, parseStorageIdentifier, validateStorageChannel, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, getForceSubChannelByChatId, updateForceSubChannelMode, listStorageChannels, getStorageChannelForOwner, saveStorageChannel, updateStorageTest, setStorageEnabled, setPrimaryStorageChannel, removeStorageChannel, listForceSubChannels, getForceSubGlobal, saveForceSubChannel, setForceSubEnabled, removeForceSubChannel, setForceSubGlobal, cacheDeletePrefix })) return;

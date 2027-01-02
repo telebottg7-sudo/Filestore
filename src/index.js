@@ -13,6 +13,7 @@ import { startPaymentRecoveryWorker } from './payments/recovery-worker.js';
 import { startPaymentSessionExpiryWorker } from './payments/session-expiry-worker.js';
 import { startHttpServer } from './server.js';
 import { launchTelegramBot } from './bot/telegram-utils.js';
+import { resolveMiniAppUrl } from './web/telegram-webapp-auth.js';
 
 let shutdownStarted = false;
 let httpServer;
@@ -82,16 +83,19 @@ async function main() {
       runtimeState.database = 'mocked';
     }
   }
+  if (shutdownStarted) return;
   runtimeState.pool = pool;
 
   if (!config.previewMode && config.mainBotToken && !pool.isMock) {
     const tokenEncryptionKey = await resolveTokenEncryptionKey(pool, config.tokenEncryptionKey);
+    if (shutdownStarted) return;
     const effectiveConfig = { ...config, tokenEncryptionKey, notifyTelegram: null };
     try {
       deliveryManager = createDeliveryBotManager(effectiveConfig, logger, pool);
       checkpointCleanupWorker = startCheckpointSessionCleanup(pool, logger);
       backupService = createBackupService(process.env, logger, { settings:createBackupSettingsStore(pool) });
       await backupService.initialize();
+      if (shutdownStarted) return;
       runtimeState.backupService = backupService;
       mainBot = createMainBot({ ...effectiveConfig, deliveryManager, backupService }, logger, pool);
       effectiveConfig.notifyTelegram = mainBot.telegram;
@@ -103,11 +107,16 @@ async function main() {
       paymentSessionExpiryWorker = startPaymentSessionExpiryWorker(pool, logger);
 
       const botInfo = await launchTelegramBot(mainBot, (error) => {
+        if (shutdownStarted) return;
         const safeMessage = sanitizeErrorMessage(error);
         runtimeState.telegram = 'standby';
         runtimeState.telegramError = safeMessage;
         logger.error({ error: safeMessage }, 'Main Bot polling stopped unexpectedly');
       });
+      if (shutdownStarted) {
+        try { mainBot.stop('shutdown'); } catch {}
+        return;
+      }
       runtimeState.telegram = 'connected';
       runtimeState.telegramError = null;
       runtimeState.botUsername = botInfo?.username ?? null;
@@ -115,20 +124,35 @@ async function main() {
       logger.info({ nodeEnv: config.nodeEnv, adminCount: config.adminIds.length, username: runtimeState.botUsername }, 'FileStore Main Bot started');
       backupService.start(mainBot.telegram);
       void mainBot.telegram.setMyCommands([...MAIN_BOT_MENU_COMMANDS]).catch(() => {});
+      const miniAppUrl = resolveMiniAppUrl(effectiveConfig);
+      if (miniAppUrl) {
+        void mainBot.telegram.setChatMenuButton({
+          menu_button: {
+            type: 'web_app',
+            text: 'Panel',
+            web_app: { url: miniAppUrl },
+          },
+        }).catch((err) => {
+          logger.warn({ error: sanitizeErrorMessage(err) }, 'Could not set Telegram Mini App menu button');
+        });
+      }
     } catch (error) {
+      if (shutdownStarted) return;
       const safeMessage = sanitizeErrorMessage(error);
       runtimeState.telegramError = safeMessage;
       logger.warn({ error: safeMessage }, 'Main Bot launch skipped/failed — HTTP server remains active in standby mode');
       runtimeState.telegram = 'standby';
     }
 
-    if (runtimeState.telegram === 'connected') {
+    if (runtimeState.telegram === 'connected' && !shutdownStarted) {
       try {
         await deliveryManager.startAll();
+        if (shutdownStarted) return;
         runtimeState.delivery = 'connected';
         runtimeState.deliveryError = null;
         logger.info('Delivery Bot manager initialized');
       } catch (error) {
+        if (shutdownStarted) return;
         const safeMessage = sanitizeErrorMessage(error);
         runtimeState.delivery = 'error';
         runtimeState.deliveryError = safeMessage;

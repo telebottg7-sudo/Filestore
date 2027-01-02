@@ -13,6 +13,7 @@ import {
 } from '../wallet/repository.js';
 import { notifyAdminsWithdrawalRequest } from '../wallet/notifications.js';
 import { generateWithdrawalQrBuffer } from '../wallet/upi-qr.js';
+import { postBotLog } from './log-channel.js';
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const WITHDRAW_PAGE_SIZE = 6;
@@ -394,6 +395,15 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
           : '↩ <i>The locked funds have been returned to your available /me balance.</i>',
       ];
       await bot.telegram.sendMessage(req.user_telegram_id, lines.join('\n'), HTML);
+      void postBotLog(bot.telegram, pool, {
+        type: outcome === 'paid' ? 'withdrawal_paid' : 'withdrawal_rejected',
+        withdrawalId: req.id,
+        userId: req.user_telegram_id,
+        amountMinor: req.amount_minor,
+        currency: req.currency,
+        payoutReference: outcome === 'paid' ? detailText : null,
+        reason: outcome === 'rejected' ? detailText : null,
+      }, logger).catch(() => {});
     } catch (error) {
       logger.warn({ withdrawalId: req.id, userId: req.user_telegram_id, error: error.message }, 'Creator withdrawal outcome DM failed');
     }
@@ -525,6 +535,16 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
       const result = await requestWithdrawal(pool, { userId: ctx.from.id, amountMinor, currency: 'INR' });
       await safeAnswer(ctx, 'Withdrawal request submitted! 🎉');
       await notifyAdminsWithdrawalRequest(ctx.telegram, config?.adminIds ?? [], result.withdrawal, ctx.from, logger);
+      void postBotLog(ctx.telegram, pool, {
+        type: 'withdrawal_requested',
+        withdrawalId: result.withdrawal.id,
+        userId: result.withdrawal.user_telegram_id,
+        username: ctx.from?.username ?? null,
+        firstName: ctx.from?.first_name ?? null,
+        amountMinor: result.withdrawal.amount_minor,
+        currency: result.withdrawal.currency,
+        upiId: result.withdrawal.upi_id,
+      }, logger).catch(() => {});
       await renderView(
         ctx,
         [

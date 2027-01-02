@@ -139,6 +139,10 @@ export function registerDashboardCommands(bot, pool, logger, config = null) {
       const { notifyCreatorSale } = await import('../wallet/notifications.js');
       await notifyCreatorSale(ctx.telegram, result.creatorCredit, logger).catch(() => {});
     }
+    if (result.applied && !result.alreadyApplied) {
+      const { emitPaymentLog } = await import('../bot/log-channel.js');
+      void emitPaymentLog(ctx.telegram, pool, result, logger).catch(() => {});
+    }
     const message = result.alreadyApplied
       ? 'Transaction #' + id + ' was already applied. No duplicate grant created.'
       : 'Reconciliation succeeded for transaction #' + id + ' · purpose ' + result.type + ' · user ' + result.userId;

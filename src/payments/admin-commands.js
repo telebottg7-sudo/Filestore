@@ -217,6 +217,10 @@ export function registerPaymentAdminCommands(bot, pool, config, logger) {
         const { notifyCreatorSale } = await import('../wallet/notifications.js');
         await notifyCreatorSale(ctx.telegram, result.creatorCredit, logger).catch(() => {});
       }
+      if (result.applied && !result.alreadyApplied) {
+        const { emitPaymentLog } = await import('../bot/log-channel.js');
+        void emitPaymentLog(ctx.telegram, pool, result, logger).catch(() => {});
+      }
       await ctx.reply(
         result.alreadyApplied
           ? 'ℹ️ Payment was already fulfilled. No duplicate grant created.'

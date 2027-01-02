@@ -1,6 +1,7 @@
 import { ecoEnabled, maintenanceDelay, subscribeRuntimeSignal } from '../database/eco.js';
 import { applyVerifiedPayment } from './fulfillment-repository.js';
 import { notifyCreatorSale } from '../wallet/notifications.js';
+import { emitPaymentLog } from '../bot/log-channel.js';
 
 const RECOVERY_BATCH = 25;
 const NOTIFICATION_BATCH = 25;
@@ -89,6 +90,9 @@ export function startPaymentRecoveryWorker(pool, logger, telegram = null, interv
             await pool.query(`UPDATE payment_transactions SET recovery_last_error=NULL,recovery_next_at=NOW(),recovery_notification_required=TRUE WHERE id=$1 AND status='applied'`, [tx.id]);
             if (result.creatorCredit && telegram) {
               await notifyCreatorSale(telegram, result.creatorCredit, logger).catch(() => {});
+            }
+            if (telegram && !result.alreadyApplied) {
+              void emitPaymentLog(telegram, pool, result, logger).catch(() => {});
             }
             logger.info({ transactionId: tx.id, userId: tx.user_telegram_id, purpose: tx.purpose, method: tx.method }, 'Recovered verified payment fulfillment');
           }

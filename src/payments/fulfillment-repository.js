@@ -270,7 +270,14 @@ export async function applyVerifiedPayment(pool, transactionId, options = {}) {
       [userId, JSON.stringify({ transactionId: tx.id, purpose: tx.purpose, method: tx.method, amountMinor: tx.amount_minor, currency: tx.currency, result, creatorCredit })],
     );
     await client.query('COMMIT');
-    return { applied: true, userId, transactionId: tx.id, ...result, ...(creatorCredit ? { creatorCredit } : {}) };
+    const paymentSummary = {
+      method: tx.method,
+      amountMinor: Number(tx.amount_minor),
+      currency: tx.currency,
+      planName: result.plan ?? null,
+      referenceCode: creatorCredit?.referenceCode ?? null,
+    };
+    return { applied: true, userId, transactionId: tx.id, ...result, paymentSummary, ...(creatorCredit ? { creatorCredit } : {}) };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
     throw error;

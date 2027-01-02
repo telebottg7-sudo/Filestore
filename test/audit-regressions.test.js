@@ -1348,11 +1348,12 @@ test('deleting links cleans up unreferenced files and /api/panel/files allows un
   clearCache();
 });
 
-test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts key on PATCH, and keeps verification_mode unverified on toggle', async () => {
+test('/api/panel/shorteners persists callback defaults, returns verificationMode and durationMinutes, decrypts key on PATCH, and guards checkpoint toggle', async () => {
   clearCache();
   const creatorId = 7101;
   const tokenStore = new Map();
   const shorteners = [];
+  let checkpointEnabled = false;
 
   const pool = {
     async query(sql, params = []) {
@@ -1376,8 +1377,18 @@ test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts
         return { rows: rec ? [rec] : [], rowCount: rec ? 1 : 0 };
       }
       if (n.startsWith('UPDATE web_access_tokens SET last_used_at')) return { rows: [], rowCount: 1 };
+      if (n.includes('INSERT INTO user_creator_settings')) {
+        checkpointEnabled = Boolean(params[1]);
+        return { rows: [], rowCount: 1 };
+      }
       if (n.includes('FROM user_creator_settings')) {
-        return { rows: [{ checkpoint_enabled: false }], rowCount: 1 };
+        return { rows: [{ checkpoint_enabled: checkpointEnabled }], rowCount: 1 };
+      }
+      if (n.includes('SELECT EXISTS') && n.includes('shortener_providers')) {
+        const hasActive = shorteners.some(
+          (p) => p.owner_telegram_id === Number(params[0]) && p.is_enabled && (p.verification_mode === 'callback' || p.verification_mode === 'provider_api'),
+        );
+        return { rows: [{ has_active: hasActive }], rowCount: 1 };
       }
       if (n.includes('FROM shortener_providers') && n.includes('ORDER BY')) {
         const rows = shorteners.filter((p) => p.owner_telegram_id === Number(params[0]));
@@ -1389,7 +1400,7 @@ test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts
         assert.ok(params[6], 'response_url_path must be populated');
         assert.ok(params[7], 'response_format must be populated');
         assert.ok(Number.isInteger(params[8]), 'checkpoint_minutes must be populated');
-        assert.equal(params[10], 'unverified');
+        assert.equal(params[10], 'callback');
         assert.equal(params[11], false);
         const row = {
           id: shorteners.length + 1,
@@ -1412,7 +1423,7 @@ test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts
         shorteners.push(row);
         return { rows: [row], rowCount: 1 };
       }
-      if (n.includes('FROM shortener_providers WHERE id = $1 AND owner_telegram_id = $2')) {
+      if (n.startsWith('SELECT') && n.includes('FROM shortener_providers WHERE id = $1 AND owner_telegram_id = $2')) {
         const hit = shorteners.find((p) => p.id === Number(params[0]) && p.owner_telegram_id === Number(params[1]));
         return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
       }
@@ -1478,18 +1489,44 @@ test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts
     });
     assert.equal(patchUrlRes.status, 200);
 
-    // Enabling keeps verification_mode as 'unverified'
+    // Checkpoint ON must fail before any shortener is enabled
+    const chkBlocked = await fetch(`${base}/api/panel/shorteners/checkpoint`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(chkBlocked.status, 400);
+
+    // Enabling keeps callback mode active and turns checkpoint verification ON automatically
     const enableRes = await fetch(`${base}/api/panel/shorteners/1`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ isEnabled: true }),
     });
     assert.equal(enableRes.status, 200);
+    const enableJson = await enableRes.json();
+    assert.equal(enableJson.checkpointEnabled, true);
+    assert.equal(checkpointEnabled, true);
     assert.equal(shorteners[0].is_enabled, true);
-    assert.equal(shorteners[0].verification_mode, 'unverified');
+    assert.equal(shorteners[0].verification_mode, 'callback');
+
+    // Checkpoint ON succeeds once an eligible shortener is enabled
+    const chkOk = await fetch(`${base}/api/panel/shorteners/checkpoint`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(chkOk.status, 200);
 
     const delMissing = await fetch(`${base}/api/panel/shorteners/999`, { method: 'DELETE', headers });
     assert.equal(delMissing.status, 404);
+
+    // Deleting the last enabled shortener turns checkpoint verification OFF automatically
+    const delLast = await fetch(`${base}/api/panel/shorteners/1`, { method: 'DELETE', headers });
+    assert.equal(delLast.status, 200);
+    const delJson = await delLast.json();
+    assert.equal(delJson.checkpointEnabled, false);
+    assert.equal(checkpointEnabled, false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

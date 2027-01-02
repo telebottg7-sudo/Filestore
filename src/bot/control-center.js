@@ -72,6 +72,7 @@ import {
   setShortenerPriority,
   markShortenerTest,
   setShortenerEnabled,
+  syncCheckpointEnabledWithProviders,
   removeShortenerProvider,
 } from '../access/shortener-repository.js';
 import { shortenUrlWithProvider } from '../access/checkpoint-engine.js';
@@ -152,6 +153,7 @@ import { registerShareLinksUi } from './share-links-ui.js';
 import { registerPaidLinksUi } from './paid-links-ui.js';
 import { registerWalletUi } from './wallet-ui.js';
 import { registerWebTokenUi } from './web-token-ui.js';
+import { resolveMiniAppUrl } from '../web/telegram-webapp-auth.js';
 import {
   escapeHtml,
   renderView,
@@ -716,18 +718,28 @@ export const OWNER_MENU_CATEGORIES = {
           "callback_data": "db:menu"
         },
         {"text":"✨ Welcome Editor","callback_data":"cc:welcome"}
+      ],
+      [
+        {
+          "text": "📡 Log Channel",
+          "callback_data": "log:menu"
+        }
       ]
     ]
   }
 };
 
-export function buildMainMenuKeyboard() {
-  return {inline_keyboard:[
+export function buildMainMenuKeyboard(miniAppUrl = null) {
+  const rows = [
     [{text:'📊 Dashboard & Health',callback_data:'cc:cat:stats'},{text:'🔗 Links & Media',callback_data:'cc:cat:links'}],
     [{text:'🤖 Infrastructure',callback_data:'cc:cat:infra'},{text:'🔒 Access & Monetization',callback_data:'cc:cat:access'}],
     [{text:'💳 Payments & Wallet',callback_data:'cc:cat:money'},{text:'⚙ Tools & Settings',callback_data:'cc:cat:tools'}],
-    [{text:'↻ Refresh Overview',callback_data:'cc:home'}]
-  ]};
+  ];
+  if (miniAppUrl && String(miniAppUrl).startsWith('https://')) {
+    rows.push([{text:'📱 Open Mini App',web_app:{url:String(miniAppUrl)}}]);
+  }
+  rows.push([{text:'↻ Refresh Overview',callback_data:'cc:home'}]);
+  return {inline_keyboard:rows};
 }
 
 export const CREATOR_MENU_CATEGORIES = {
@@ -745,13 +757,17 @@ export const CREATOR_MENU_CATEGORIES = {
   ]},
 };
 
-export function buildPublicMenuKeyboard() {
-  return {inline_keyboard:[
+export function buildPublicMenuKeyboard(miniAppUrl = null) {
+  const rows = [
     [{text:'🔗 Files & Links',callback_data:'cc:creator:links'},{text:'⚙️ Bot Setup',callback_data:'cc:creator:setup'}],
     [{text:'💸 Monetization',callback_data:'cc:creator:monetize'},{text:'💰 My Wallet',callback_data:'cc:me'}],
     [{text:'📊 Workspace',callback_data:'cc:creator_workspace'},{text:'🎁 Refer & Earn',callback_data:'cc:referral'}],
     [{text:'🌐 Web Control Panel',callback_data:'cc:webtok'},{text:'📘 Link Guide',callback_data:'cc:uguide:overview'}],
-  ]};
+  ];
+  if (miniAppUrl && String(miniAppUrl).startsWith('https://')) {
+    rows.push([{text:'📱 Open Mini App',web_app:{url:String(miniAppUrl)}}]);
+  }
+  return {inline_keyboard:rows};
 }
 
 export function registerControlCenter(bot, config, logger, pool, options = {}) {
@@ -1002,7 +1018,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     const cfg = await loadWelcome();
     const defaultText = `✨ <b>FileStore Creator Hub</b>\n━━━━━━━━━━━━━━━━━━\n\n👋 Welcome, <b>${name}</b>!\n\nSend or forward media here to create a file link.\nManage your bots, earnings and links below.`;
     const text = renderStartMessageText(cfg.text, ctx, bot.botInfo).slice(0, 3800).replace(/&[^;\s]*$/, '') || defaultText;
-    const keyboard = buildPublicMenuKeyboard();
+    const keyboard = buildPublicMenuKeyboard(resolveMiniAppUrl(config));
     keyboard.inline_keyboard.push(...normalizeStartButtons(cfg.buttons || []).map(button => [button]));
     if (!edit && cfg.image && typeof ctx.replyWithPhoto === 'function') {
       try {
@@ -1077,7 +1093,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
         '🚀 <i>Send supported media here to store and index it, or choose a management panel below:</i>',
       ];
     }
-    return renderView(ctx, summaryLines.join('\n'), buildMainMenuKeyboard(), edit, true, { parse_mode: 'HTML' });
+    return renderView(ctx, summaryLines.join('\n'), buildMainMenuKeyboard(resolveMiniAppUrl(config)), edit, true, { parse_mode: 'HTML' });
   }
 
   async function showDashboard(ctx, edit = false) {
@@ -1857,7 +1873,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       return Boolean(settings.checkpoint_enabled);
     }
     const setting = await pool.query("SELECT value FROM app_settings WHERE key = 'checkpoint_enabled'");
-    return setting.rowCount ? setting.rows[0].value === true : false;
+    return setting.rowCount ? (setting.rows[0].value === true || setting.rows[0].value === 'true') : false;
   }
 
   async function showShorteners(ctx, edit = false) {
@@ -1868,7 +1884,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     ]);
     const enabledCount = providers.filter((p) => p.is_enabled).length;
     const lines = [
-      `🔗 URL Shorteners & Checkpoints · Enforcement: ${checkpointEnabled ? 'ON' : 'OFF'}\n━━━━━━━━━━━━━━━━━━\n⚡ Active providers: ${enabledCount}/${providers.length} (multiple enabled shorteners rotate automatically by priority)`,
+      `🔗 Shortener Verification · ${checkpointEnabled && enabledCount > 0 ? '🟢 ON' : '⚪ OFF'}\n━━━━━━━━━━━━━━━━━━\n⚡ Active: ${enabledCount}/${providers.length} (enabling a shortener turns verification ON automatically)${enabledCount > 0 && !checkpointEnabled ? '\n\n⚠️ Paused — tap "✅ Enable All" below to resume.' : ''}`,
       ...(providers.length
         ? providers.map(
             (p) =>
@@ -1880,8 +1896,8 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       [
         { text: '➕ Add Shortener', callback_data: 'cc:short_new' },
         checkpointEnabled
-          ? { text: '🛑 Checkpoints OFF', callback_data: 'cc:chk_g:0' }
-          : { text: '✅ Checkpoints ON', callback_data: 'cc:chk_g:1' },
+          ? { text: '⏸ Pause All', callback_data: 'cc:chk_g:0' }
+          : { text: '✅ Enable All', callback_data: 'cc:chk_g:1' },
       ],
       ...providers.slice(0, 10).map((p) => [
         {
@@ -1913,7 +1929,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       `🔌 API Endpoint: ${p.api_endpoint}`,
       `🔑 API Key: ${p.api_key_ciphertext ? '🔒 Saved (encrypted)' : '⚠️ Not set'}`,
       `⏱ Checkpoint: ${p.checkpoint_minutes} min · 🔢 Priority: ${p.priority}`,
-      `🧪 Mode: ${p.verification_mode} · Last test: ${p.last_test_status}`,
+      `🛡 Mode: ${p.verification_mode === 'callback' ? 'Anti-Bypass Callback' : p.verification_mode === 'provider_api' ? 'Provider API' : 'Unverified (Disabled)'} · Last test: ${p.last_test_status}`,
       ...(p.last_test_error ? [`⚠️ Last error: ${p.last_test_error}`] : []),
       ...(confirmDelete ? ['', '⚠️ Confirm deletion? This removes the provider immediately.'] : []),
     ].join('\n');
@@ -2902,7 +2918,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
 
   registerForceSubActions(bot, { pool, setForceSubGlobal, getOwnerScope, safeAnswer, renderView, setPrompt, showForceSub, showForceSubDetail, findOwnedForceSubRow, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, updateForceSubChannelMode, isOwnerAdmin, removeForceSubChannel, setForceSubEnabled });
 
-  registerShortenerActions(bot, { getOwnerScope, pool, safeAnswer, setCreatorCheckpointEnabled, showShorteners, clearShortenerDraft, setPrompt, renderView, PROMPT_CONFIGS, getShortenerDraft, clearPrompt, listShortenerProviders, deriveUniqueShortenerName, addShortenerProvider, config, getShortenerProviderById, decryptShortenerApiKey, getShareableBotUsername, shortenUrlWithProvider, markShortenerTest, showShortenerDetail, setShortenerEnabled, showShortenerEdit, setShortenerDuration, setShortenerPriority, removeShortenerProvider });
+  registerShortenerActions(bot, { getOwnerScope, pool, safeAnswer, setCreatorCheckpointEnabled, showShorteners, clearShortenerDraft, setPrompt, renderView, PROMPT_CONFIGS, getShortenerDraft, clearPrompt, listShortenerProviders, deriveUniqueShortenerName, addShortenerProvider, config, getShortenerProviderById, decryptShortenerApiKey, getShareableBotUsername, shortenUrlWithProvider, markShortenerTest, showShortenerDetail, setShortenerEnabled, syncCheckpointEnabledWithProviders, showShortenerEdit, setShortenerDuration, setShortenerPriority, removeShortenerProvider });
 
 
   registerPremiumPlanActions(bot, { isOwnerAdmin, denyAdminOnly, safeAnswer, showPlanDetail, pool, showPlans });
@@ -3657,24 +3673,43 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
               checkpointMinutes: minutes,
               priority: 100,
               verificationMode: 'callback',
-              enabled: true,
+              enabled: false,
             },
             ctx.from.id,
             ownerId,
           );
           clearShortenerDraft(ctx.from.id);
+          let testLine = '🧪 API test pending.';
+          let isNowEnabled = false;
+          try {
+            const full = await getShortenerProviderById(pool, provider.id, ownerId);
+            const apiKey = decryptShortenerApiKey(full, config.tokenEncryptionKey);
+            if (apiKey) {
+              const deliveryUsername = await getShareableBotUsername(pool, ownerId).catch(() => null);
+              const targetHandle = String(deliveryUsername || ctx.botInfo?.username || 'telegram').replace(/^@+/, '');
+              const result = await shortenUrlWithProvider(full, `https://t.me/${targetHandle}?start=chk_test`, apiKey);
+              await markShortenerTest(pool, provider.id, 'ok', null, ownerId);
+              await setShortenerEnabled(pool, provider.id, true, ownerId);
+              await syncCheckpointEnabledWithProviders(pool, ownerId, ctx.from.id);
+              isNowEnabled = true;
+              testLine = `🧪 Live API OK → ${result.shortUrl}`;
+            }
+          } catch (testError) {
+            await markShortenerTest(pool, provider.id, 'failed', testError.message, ownerId).catch(() => {});
+            testLine = `⚠️ API test failed: ${testError.message}`;
+          }
           return ctx.reply(
-            `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n🔌 API Endpoint: ${provider.api_endpoint}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n🟢 Status: Enabled · 🔒 API Key: Encrypted`,
+            `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n${isNowEnabled ? '🟢 Status: Enabled (Verification LIVE)' : '⚪ Status: Disabled (fix API key & tap Enable)'}\n${testLine}`,
             {
               reply_markup: {
                 inline_keyboard: [
                   [
+                    { text: isNowEnabled ? '⏸ Disable' : '✅ Enable', callback_data: isNowEnabled ? `cc:short_dis:${provider.id}` : `cc:short_en:${provider.id}` },
                     { text: '🧪 Test API Now', callback_data: `cc:short_test:${provider.id}` },
-                    { text: '✏ Edit', callback_data: `cc:short_edit:${provider.id}` },
                   ],
                   [
-                    { text: '➕ Add Another Shortener', callback_data: 'cc:short_new' },
-                    { text: '🗑 Delete', callback_data: `cc:short_rm:${provider.id}` },
+                    { text: '✏ Edit', callback_data: `cc:short_edit:${provider.id}` },
+                    { text: '➕ Add Another', callback_data: 'cc:short_new' },
                   ],
                   ...backKeyboard.inline_keyboard,
                 ],
