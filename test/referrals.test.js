@@ -10,6 +10,7 @@ import {
   getReferralSettings,
   setReferralSettings,
   getOrCreateReferralToken,
+  getUserReferralSummary,
   claimReferralOnStart,
 } from '../src/wallet/referral-repository.js';
 import { createMainBot } from '../src/bot/main.js';
@@ -128,6 +129,7 @@ function createReferralPool(initial = {}) {
         reward_minor: Number(params[3]),
         currency: params[4],
         status: 'credited',
+        reward_policy_version: Number(params[5] ?? 1),
         created_at: new Date().toISOString(),
       };
       referralsByReferred.set(referredId, row);
@@ -180,12 +182,17 @@ function createReferralPool(initial = {}) {
       return { rows, rowCount: rows.length };
     }
 
+    if (n.includes('SELECT COUNT(*)::int AS policy_referrals FROM referrals')) {
+      const matches=referralsList.filter(r=>r.referrer_telegram_id===Number(params[0]) && r.reward_policy_version===Number(params[1]) && r.status==='credited');
+      return {rows:[{policy_referrals:matches.length}],rowCount:1};
+    }
     if (n.includes('SELECT COUNT(*)::int AS total_referrals') && n.includes('WHERE referrer_telegram_id = $1')) {
       const uid = Number(params[0]);
       const mine = referralsList.filter((r) => r.referrer_telegram_id === uid);
       return {
         rows: [{
           total_referrals: mine.length,
+          policy_referrals: mine.filter(r=>r.reward_policy_version===Number(params[1]) && r.status==='credited').length,
           total_earned_minor: mine.reduce((s, r) => s + r.reward_minor, 0),
         }],
         rowCount: 1,
@@ -453,6 +460,16 @@ test('Main Bot /start ref_<token> credits new referral, notifies referrer, and /
   assert.match(refCard.text, /Refer &amp; Earn Program/);
   assert.match(refCard.text, new RegExp(`ref_${refToken}`));
   assert.match(refCard.text, /Total Referrals:<\/b> <code>1<\/code>/);
+  const callback = (id,updateId) => mainBot.handleUpdate({
+    update_id:updateId,callback_query:{id:'policy-'+updateId,from:{id,is_bot:false,first_name:'User'},
+      message:{message_id:1,chat:{id,type:'private'}},data:'cc:ref_policy_preset:10'},
+  });
+  mainBot.context.editMessageText=async(text,extra)=>{sent.push({text,extra});return {message_id:1};};
+  await callback(7001,4);
+  assert.equal((await getReferralSettings(pool)).referralsPerReward,1);
+  await callback(1,5);
+  assert.equal((await getReferralSettings(pool)).referralsPerReward,10);
+  assert.match(sent.at(-1).text,/10 successful referral/);
 });
 
 test('Web Panel Owner can configure referral reward and Creators receive referral info in /api/panel/wallet', async () => {
@@ -502,7 +519,7 @@ test('Web Panel Owner can configure referral reward and Creators receive referra
       }
       return { rows: [], rowCount: 0 };
     },
-    connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release() {} }),
+    connect: async () => ({ query: (...args) => pool.query(...args), release() {} }),
   };
 
   const { token: ownerToken } = await issueOrRegenerateAccessToken(pool, adminId);
@@ -538,11 +555,12 @@ test('Web Panel Owner can configure referral reward and Creators receive referra
         Authorization: `Bearer ${ownerToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ enabled: true, reward: '5.00' }),
+      body: JSON.stringify({ enabled: true, reward: '5.00', referralsPerReward: 10 }),
     });
     assert.equal(updateRes.status, 200);
     const updateJson = await updateRes.json();
     assert.equal(updateJson.settings.rewardMinor, 500);
+    assert.equal(updateJson.settings.referralsPerReward,10);
 
     // Owner reads referral overview
     const ownerList = await fetch(`${baseUrl}/api/panel/owner/referrals`, {
@@ -562,8 +580,51 @@ test('Web Panel Owner can configure referral reward and Creators receive referra
     assert.equal(walletJson.referral.token, 'TESTTOKEN123');
     assert.equal(walletJson.referral.shareUrl, 'https://t.me/Filestore_advbot?start=ref_TESTTOKEN123');
     assert.equal(walletJson.referral.settings.rewardMinor, 500);
+    assert.equal(walletJson.referral.settings.referralsPerReward,10);
     assert.equal(walletJson.referral.totalReferrals, 3);
   } finally {
     await new Promise((r) => server.close(r));
   }
+});
+
+
+test('Referral milestones pay only every N new successful referrals, preserve wallet history and isolate referrers',async()=>{
+  cacheDeletePrefix('referral:');
+  const pool=createReferralPool();
+  const token=await getOrCreateReferralToken(pool,8100);
+  const otherToken=await getOrCreateReferralToken(pool,8200);
+  const claim=(id,t=token)=>claimReferralOnStart(pool,{referredUser:{id,is_bot:false},token:t,isNewUser:true});
+  assert.equal((await claim(9000)).rewardMinor,100);
+  const policy=await setReferralSettings(pool,{referralsPerReward:10,rewardMinor:100},1);
+  assert.equal(policy.referralsPerReward,10);
+  for(let i=1;i<=9;i++) {
+    const r=await claim(9000+i);
+    assert.equal(r.credited,true);
+    assert.equal(r.rewardMinor,0);
+    assert.equal(r.milestoneProgress,i);
+  }
+  assert.equal(pool.state.wallets.get('8100:INR').available_minor,100);
+  assert.equal((await claim(9100,otherToken)).milestoneProgress,1);
+  assert.equal((await claim(9009)).reason,'already_referred');
+  const summary=await getUserReferralSummary(pool,8100,'FileStoreMainBot');
+  assert.equal(summary.milestoneProgress,9);
+  assert.equal(summary.remainingForReward,1);
+  assert.equal((await claim(9010)).rewardMinor,100);
+  assert.equal(pool.state.wallets.get('8100:INR').available_minor,200);
+  assert.equal(pool.state.ledger.length,2);
+  for(let i=11;i<=19;i++) assert.equal((await claim(9000+i)).rewardMinor,0);
+  await setReferralSettings(pool,{enabled:false},1);
+  assert.equal((await claim(9020)).reason,'disabled');
+  await setReferralSettings(pool,{enabled:true,rewardMinor:250},1);
+  assert.equal((await claim(9020)).rewardMinor,250);
+  assert.equal(pool.state.wallets.get('8100:INR').available_minor,450);
+  assert.equal((await claim(9021)).milestoneProgress,1);
+  await setReferralSettings(pool,{referralsPerReward:2},1);
+  assert.equal((await claim(9022)).rewardMinor,0);
+  assert.equal((await claim(9023)).rewardMinor,250);
+  assert.equal(pool.state.wallets.get('8100:INR').available_minor,700);
+  assert.equal(pool.state.referralsList.filter(r=>r.referrer_telegram_id===8100).length,24);
+  assert.equal(pool.state.ledger.length,4);
+  assert.equal(pool.state.wallets.has('8200:INR'),false);
+  for(const bad of [0,-1,1.5,10001,null,'']) await assert.rejects(()=>setReferralSettings(pool,{referralsPerReward:bad},1),/successful referrals per reward/i);
 });

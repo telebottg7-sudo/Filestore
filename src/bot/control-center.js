@@ -143,6 +143,7 @@ import {
 } from '../wallet/repository.js';
 import {
   getUserReferralSummary,
+  getReferralSettings, setReferralSettings, MAX_REFERRALS_PER_REWARD,
   claimReferralOnStart,
 } from '../wallet/referral-repository.js';
 
@@ -186,6 +187,7 @@ const OWNER_ONLY_PROMPTS = new Set([
   'fampay_gmail',
   'fampay_upi',
   'auto_delete',
+  'referral_policy',
   'owner_broadcast',
   'owner_bot_prio',
 ]);
@@ -426,6 +428,10 @@ const PROMPT_CONFIGS = {
   delivery_bot_add: {
     back: 'cc:bots',
     prompt: '🤖 Send the @BotFather token for the Delivery Bot.\n🔒 Your message will be deleted immediately for security.',
+  },
+  referral_policy: {
+    back: 'cc:ref_policy',
+    prompt: 'Enter reward in INR and successful referrals required, separated by |. Example: 1 | 10. Changing the count starts a new milestone cycle; previous rewards are preserved.',
   },
   creator_bot_autodel: {
     back: 'cc:bots',
@@ -677,7 +683,8 @@ export const OWNER_MENU_CATEGORIES = {
           "text": "💰 Platform Fees",
           "callback_data": "cc:fees"
         }
-      ]
+      ],
+      [{"text":"🎁 Referral Rewards","callback_data":"cc:ref_policy"}]
     ]
   },
   "tools": {
@@ -2753,6 +2760,54 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     return renderView(ctx, `📖 ${sec.title}\n\n${sec.body}`, keyboard, edit);
   }
 
+  async function showReferralPolicy(ctx, edit = false, supplied = null) {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const settings = supplied ?? await getReferralSettings(pool);
+    return renderView(ctx, [
+      '🎁 Referral Reward Settings',
+      '━━━━━━━━━━━━━━━━━━',
+      'Status: ' + (settings.enabled ? 'Active' : 'Paused'),
+      'Reward: ' + formatMoney(settings.rewardMinor,'INR') + ' every ' + settings.referralsPerReward + ' successful referral(s)',
+      '',
+      'Change the amount or required count. Changing the count starts a new milestone cycle; previous wallet credits stay intact.',
+    ].join('\n'),{inline_keyboard:[
+      [{text:'₹1 / 1 referral',callback_data:'cc:ref_policy_preset:1'},{text:'₹1 / 10 referrals',callback_data:'cc:ref_policy_preset:10'}],
+      [{text:'✏ Edit reward & count',callback_data:'cc:ref_policy_edit'}],
+      [{text:settings.enabled?'⏸ Pause':'▶ Enable',callback_data:`cc:ref_policy_toggle:${settings.enabled?0:1}`}],
+      [{text:'← Payments & Wallet',callback_data:'cc:cat:money'}],
+    ]},edit);
+  }
+
+  bot.command('referral_settings',async ctx => {
+    if (!isOwnerAdmin(ctx) || (ctx.chat?.type && ctx.chat.type!=='private')) return;
+    return showReferralPolicy(ctx);
+  });
+  bot.action('cc:ref_policy',async ctx => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    await safeAnswer(ctx);
+    return showReferralPolicy(ctx,true);
+  });
+  bot.action(/^cc:ref_policy_preset:(1|10)$/,async ctx => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const settings=await setReferralSettings(pool,{rewardMinor:100,referralsPerReward:Number(ctx.match[1])},ctx.from.id);
+    await safeAnswer(ctx,'Referral policy saved.');
+    return showReferralPolicy(ctx,true,settings);
+  });
+  bot.action(/^cc:ref_policy_toggle:(0|1)$/,async ctx => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const settings=await setReferralSettings(pool,{enabled:ctx.match[1]==='1'},ctx.from.id);
+    await safeAnswer(ctx,'Referral program updated.');
+    return showReferralPolicy(ctx,true,settings);
+  });
+  bot.action('cc:ref_policy_edit',async ctx => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    clearPrompt(ctx.from.id); clearShortenerDraft(ctx.from.id);
+    shareLinksUi.clearSession(ctx.from.id); paidLinksUi.clearSession(ctx.from.id); walletUi.clearSession(ctx.from.id);
+    const cfg=setPrompt(ctx.from.id,'referral_policy');
+    await safeAnswer(ctx);
+    return renderView(ctx,cfg.prompt,{inline_keyboard:[[{text:'← Cancel',callback_data:'cc:cancel_prompt'}]]},true);
+  });
+
   async function showReferralScreen(ctx, edit = false) {
     const userId = Number(ctx.from.id);
     const mainUsername = ctx.botInfo?.username
@@ -2771,10 +2826,11 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     const lines = [
       '🎁 <b>Refer &amp; Earn Program</b>',
       '━━━━━━━━━━━━━━━━━━',
-      '<i>Invite new users &amp; creators with your unique link to earn instant INR wallet rewards!</i>',
+      '<i>Invite new users &amp; creators with your unique link to earn INR wallet rewards when milestones are completed!</i>',
       '',
-      `<blockquote>💸 <b>Reward / Referral:</b> <code>${escapeHtml(rewardLabel)}</code>  ·  ${statusBadge}\n`
+      `<blockquote>💸 <b>Reward:</b> <code>${escapeHtml(rewardLabel)}</code> / ${ref.settings.referralsPerReward} successful referral(s)  ·  ${statusBadge}\n`
       + `👥 <b>Total Referrals:</b> <code>${ref.totalReferrals}</code>\n`
+      + `🎯 <b>Next Reward:</b> <code>${ref.milestoneProgress}/${ref.settings.referralsPerReward}</code>\n`
       + `📈 <b>Referral Earnings:</b> <code>${escapeHtml(earnedLabel)}</code>\n`
       + `💵 <b>Wallet Balance:</b> <code>${escapeHtml(walletAvailLabel)}</code></blockquote>`,
       '',
@@ -2792,14 +2848,14 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
           const who = r.username
             ? `@${escapeHtml(r.username)}`
             : escapeHtml(r.firstName || `User ${r.referredUserId}`);
-          return `• ${who} — <b>+${escapeHtml(formatMoney(r.rewardMinor, r.currency))}</b>`;
+          return r.rewardMinor > 0 ? `• ${who} — <b>+${escapeHtml(formatMoney(r.rewardMinor, r.currency))}</b>` : `• ${who} — counted toward milestone`;
         }).join('\n') + '</blockquote>',
       );
     }
 
     lines.push(
       '',
-      '🛡 <i>Only genuine first-time users who join with your unique token count (1 reward per user, no self-referrals).</i>',
+      '🛡 <i>Only genuine first-time users who join with your unique token count (each invited user counts once, no self-referrals).</i>',
     );
 
     const shareBtnRow = ref.shareUrl
@@ -3464,6 +3520,14 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
               },
             },
           );
+        }
+        case 'referral_policy': {
+          if (!isOwnerAdmin(ctx)) throw new Error('Owner permission required.');
+          const parts=text.split('|').map(v=>v.trim());
+          if (parts.length!==2 || !/^\d+$/.test(parts[1]) || Number(parts[1])>MAX_REFERRALS_PER_REWARD) throw new Error('Use amount | successful referrals, for example 1 | 10 (count 1–10000).');
+          const rewardMinor=parseMinorAmount(parts[0],{allowZero:true});
+          const settings=await setReferralSettings(pool,{rewardMinor,referralsPerReward:Number(parts[1])},ctx.from.id);
+          return showReferralPolicy(ctx,false,settings);
         }
         case 'creator_bot_autodel': {
           if (ownerId === null || !/^\d+$/.test(text)) throw new Error('Enter a whole number from 0 to 2820.');

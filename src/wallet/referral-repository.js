@@ -3,6 +3,8 @@ import { cached, cacheDeletePrefix } from '../utils/cache.js';
 
 export const DEFAULT_REFERRAL_REWARD_MINOR = 100; // ₹1.00 INR
 export const MAX_REFERRAL_REWARD_MINOR = 10_000_000; // ₹1,00,000.00 INR
+export const MAX_REFERRALS_PER_REWARD = 10000;
+const REFERRAL_LOCK = 74290311;
 export const REFERRAL_SETTINGS_KEY = 'referral_settings';
 export const REFERRAL_TOKEN_RE = /^[A-Za-z0-9_-]{8,32}$/;
 
@@ -24,54 +26,60 @@ export function buildReferralDeepLink(botUsername, token) {
   return `https://t.me/${handle}?start=ref_${token}`;
 }
 
+function normalizeReferralSettings(raw) {
+  const rewardMinor = Number(raw?.rewardMinor);
+  const threshold = Number(raw?.referralsPerReward);
+  const version = Number(raw?.rewardPolicyVersion);
+  return {
+    enabled: raw?.enabled === undefined ? true : Boolean(raw.enabled),
+    rewardMinor: Number.isSafeInteger(rewardMinor) && rewardMinor >= 0 && rewardMinor <= MAX_REFERRAL_REWARD_MINOR ? rewardMinor : DEFAULT_REFERRAL_REWARD_MINOR,
+    currency:'INR',
+    referralsPerReward: Number.isSafeInteger(threshold) && threshold >= 1 && threshold <= MAX_REFERRALS_PER_REWARD ? threshold : 1,
+    rewardPolicyVersion: Number.isSafeInteger(version) && version >= 1 ? version : 1,
+  };
+}
+
+async function readReferralSettings(queryable) {
+  const {rows} = await queryable.query('SELECT value FROM app_settings WHERE key = $1 LIMIT 1',[REFERRAL_SETTINGS_KEY]);
+  return normalizeReferralSettings(rows[0]?.value);
+}
+
 export async function getReferralSettings(pool) {
-  return cached(SETTINGS_CACHE_KEY, 15_000, async () => {
-    try {
-      const { rows } = await pool.query(
-        'SELECT value FROM app_settings WHERE key = $1 LIMIT 1',
-        [REFERRAL_SETTINGS_KEY],
-      );
-      const raw = rows[0]?.value;
-      const enabled = raw?.enabled === undefined ? true : Boolean(raw.enabled);
-      const rewardMinor = Number(raw?.rewardMinor);
-      return {
-        enabled,
-        rewardMinor: Number.isSafeInteger(rewardMinor) && rewardMinor >= 0 && rewardMinor <= MAX_REFERRAL_REWARD_MINOR
-          ? rewardMinor
-          : DEFAULT_REFERRAL_REWARD_MINOR,
-        currency: 'INR',
-      };
-    } catch {
-      return {
-        enabled: true,
-        rewardMinor: DEFAULT_REFERRAL_REWARD_MINOR,
-        currency: 'INR',
-      };
-    }
+  return cached(SETTINGS_CACHE_KEY,15000,async () => {
+    try { return await readReferralSettings(pool); }
+    catch { return {...normalizeReferralSettings(null),enabled:false}; }
   });
 }
 
-export async function setReferralSettings(pool, { enabled, rewardMinor }, actorId = null) {
-  const cleanReward = Number(rewardMinor);
-  if (!Number.isSafeInteger(cleanReward) || cleanReward < 0 || cleanReward > MAX_REFERRAL_REWARD_MINOR) {
-    throw new Error('Referral reward must be between ₹0.00 and ₹1,00,000.00 INR.');
-  }
-
-  const current = await getReferralSettings(pool);
-  const payload = {
-    enabled: enabled === undefined ? current.enabled : Boolean(enabled),
-    rewardMinor: cleanReward,
-    currency: 'INR',
-  };
-
-  await pool.query(
-    `INSERT INTO app_settings (key, value, updated_by)
-     VALUES ($1, $2::jsonb, $3)
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
-    [REFERRAL_SETTINGS_KEY, JSON.stringify(payload), actorId ? Number(actorId) : null],
-  );
-  invalidateReferralSettings();
-  return payload;
+// Settings and successful claims share a transaction lock. Never use cached
+// pricing when mutating wallet balances. Threshold edits create a new cycle;
+// changing the amount or pausing preserves progress in the current cycle.
+export async function setReferralSettings(pool, {enabled,rewardMinor,referralsPerReward}, actorId = null) {
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)',[REFERRAL_LOCK]);
+    const current=await readReferralSettings(client);
+    const reward=rewardMinor===undefined?current.rewardMinor:Number(rewardMinor);
+    const threshold=referralsPerReward===undefined?current.referralsPerReward:Number(referralsPerReward);
+    if (!Number.isSafeInteger(reward) || reward<0 || reward>MAX_REFERRAL_REWARD_MINOR || rewardMinor===null || rewardMinor==='') throw Object.assign(new Error('Referral reward must be between ₹0.00 and ₹1,00,000.00 INR.'),{statusCode:400});
+    if (!Number.isSafeInteger(threshold) || threshold<1 || threshold>MAX_REFERRALS_PER_REWARD || referralsPerReward===null || referralsPerReward==='') throw Object.assign(new Error('Successful referrals per reward must be an integer from 1 to 10000.'),{statusCode:400});
+    const payload={
+      enabled:enabled===undefined?current.enabled:Boolean(enabled),
+      rewardMinor:reward,currency:'INR',referralsPerReward:threshold,
+      rewardPolicyVersion:current.rewardPolicyVersion+(threshold!==current.referralsPerReward?1:0),
+    };
+    await client.query(`INSERT INTO app_settings (key, value, updated_by)
+      VALUES ($1, $2::jsonb, $3)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [REFERRAL_SETTINGS_KEY,JSON.stringify(payload),actorId?Number(actorId):null]);
+    await client.query('COMMIT');
+    invalidateReferralSettings();
+    return payload;
+  } catch(error) {
+    await client.query('ROLLBACK').catch(()=>{});
+    throw error;
+  } finally {client.release();}
 }
 
 export async function getOrCreateReferralToken(pool, userId) {
@@ -124,15 +132,16 @@ export async function getUserReferralSummary(pool, userId, mainBotUsername = nul
   const uid = Number(userId);
   if (!Number.isSafeInteger(uid) || uid <= 0) throw new Error('Invalid Telegram user ID.');
 
-  const [settings, token, statsRes, recentRes] = await Promise.all([
-    getReferralSettings(pool),
+  const settings = await getReferralSettings(pool);
+  const [token, statsRes, recentRes] = await Promise.all([
     getOrCreateReferralToken(pool, uid),
     pool.query(
       `SELECT COUNT(*)::int AS total_referrals,
+              COUNT(*) FILTER (WHERE reward_policy_version = $2 AND status = 'credited')::int AS policy_referrals,
               COALESCE(SUM(reward_minor) FILTER (WHERE status = 'credited'), 0)::bigint AS total_earned_minor
        FROM referrals
        WHERE referrer_telegram_id = $1`,
-      [uid],
+      [uid,settings.rewardPolicyVersion],
     ).catch(() => ({ rows: [{ total_referrals: 0, total_earned_minor: 0 }] })),
     pool.query(
       `SELECT r.id, r.referred_telegram_id, r.reward_minor, r.currency, r.status, r.created_at,
@@ -147,11 +156,14 @@ export async function getUserReferralSummary(pool, userId, mainBotUsername = nul
   ]);
 
   const stats = statsRes.rows[0] ?? {};
+  const milestoneProgress = Number(stats.policy_referrals ?? 0) % settings.referralsPerReward;
   return {
     settings,
     token,
     shareUrl: buildReferralDeepLink(mainBotUsername, token),
     totalReferrals: Number(stats.total_referrals ?? 0),
+    milestoneProgress,
+    remainingForReward: settings.referralsPerReward - milestoneProgress,
     totalEarnedMinor: Number(stats.total_earned_minor ?? 0),
     recentReferrals: recentRes.rows.map((r) => ({
       id: Number(r.id),
@@ -235,11 +247,6 @@ export async function claimReferralOnStart(pool, { referredUser, token, isNewUse
     return { credited: false, reason: 'invalid_token' };
   }
 
-  const settings = await getReferralSettings(pool);
-  if (!settings.enabled) {
-    return { credited: false, reason: 'disabled' };
-  }
-
   const codeRes = await pool.query(
     'SELECT user_telegram_id FROM referral_codes WHERE token = $1 LIMIT 1',
     [cleanToken],
@@ -260,7 +267,12 @@ export async function claimReferralOnStart(pool, { referredUser, token, isNewUse
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock($1)', [74290311]);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [REFERRAL_LOCK]);
+    const settings = await readReferralSettings(client);
+    if (!settings.enabled) {
+      await client.query('ROLLBACK');
+      return {credited:false,reason:'disabled'};
+    }
 
     // Ensure referred user row exists (for direct calls where middleware did not insert yet)
     await client.query(
@@ -304,16 +316,26 @@ export async function claimReferralOnStart(pool, { referredUser, token, isNewUse
       }
     }
 
-    const rewardMinor = Number(settings.rewardMinor || 0);
+    const threshold = settings.referralsPerReward;
+    let milestoneProgress = 0;
+    if (threshold > 1) {
+      const count = await client.query(
+        `SELECT COUNT(*)::int AS policy_referrals FROM referrals
+         WHERE referrer_telegram_id = $1 AND reward_policy_version = $2 AND status = 'credited'`,
+        [referrerId,settings.rewardPolicyVersion],
+      );
+      milestoneProgress = (Number(count.rows[0]?.policy_referrals ?? 0)+1)%threshold;
+    }
+    const rewardMinor = milestoneProgress===0 ? Number(settings.rewardMinor || 0) : 0;
     const currency = settings.currency || 'INR';
 
     const insRef = await client.query(
       `INSERT INTO referrals
-         (referrer_telegram_id, referred_telegram_id, referral_token, reward_minor, currency, status)
-       VALUES ($1, $2, $3, $4, $5, 'credited')
+         (referrer_telegram_id, referred_telegram_id, referral_token, reward_minor, currency, status, reward_policy_version)
+       VALUES ($1, $2, $3, $4, $5, 'credited', $6)
        ON CONFLICT (referred_telegram_id) DO NOTHING
        RETURNING id, created_at`,
-      [referrerId, referredId, cleanToken, rewardMinor, currency],
+      [referrerId, referredId, cleanToken, rewardMinor, currency, settings.rewardPolicyVersion],
     );
     if (!insRef.rowCount) {
       await client.query('ROLLBACK');
@@ -353,7 +375,7 @@ export async function claimReferralOnStart(pool, { referredUser, token, isNewUse
           rewardMinor,
           balanceAfterMinor,
           `REF#${referralId}`,
-          `Referral reward for inviting ${String(invitedLabel).slice(0, 120)}`,
+          `Referral reward (${threshold} successful referral${threshold===1?'':'s'}) completed by ${String(invitedLabel).slice(0, 120)}`,
         ],
       );
     }
@@ -377,6 +399,9 @@ export async function claimReferralOnStart(pool, { referredUser, token, isNewUse
       rewardMinor,
       currency,
       balanceAfterMinor,
+      referralsPerReward: threshold,
+      milestoneProgress,
+      remainingForReward: threshold-milestoneProgress,
     };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch {}
