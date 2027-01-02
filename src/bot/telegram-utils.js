@@ -34,7 +34,7 @@ export async function renderView(ctx, text, keyboard, edit = false, disablePrevi
     ...extraOptions,
   };
   const safeText = truncateText(text);
-  if (!edit) return ctx.reply(safeText, options);
+  if (!edit || ctx.callbackQuery?.message?.photo) return ctx.reply(safeText, options);
   try {
     return await ctx.editMessageText(safeText, options);
   } catch (error) {

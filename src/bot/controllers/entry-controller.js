@@ -2,20 +2,20 @@
 export function registerEntryActions(bot, context) {
   const { clearPrompt, clearShortenerDraft, shareLinksUi, paidLinksUi, walletUi, claimReferralOnStart, pool, config, formatMoney, escapeHtml, logger, showHome, showCloneBotScreen, isOwnerAdmin, getBotSlotSettings, sendStarsInvoice, showSlotUnlockScreen, showReferralScreen, safeAnswer, showUserGuide, showCreatorPlans, showGuide, getActivePrompt, getShortenerDraft, options } = context;
   // Entry commands
-  bot.command('start', async (ctx) => {
+  async function handleStart(ctx, payloadOverride, newUserOverride) {
     clearPrompt(ctx.from.id);
     clearShortenerDraft(ctx.from.id);
     shareLinksUi.clearSession(ctx.from.id);
     paidLinksUi.clearSession(ctx.from.id);
     walletUi.clearSession(ctx.from.id);
-    const startPayload = String(ctx.startPayload ?? (ctx.message?.text || '').split(/\s+/)[1] ?? '').trim();
+    const startPayload = String(payloadOverride ?? ctx.state?.resumeStartPayload ?? ctx.startPayload ?? (ctx.message?.text || '').split(/\s+/)[1] ?? '').trim();
     const refMatch = startPayload.match(/^ref_([A-Za-z0-9_-]{8,32})$/i);
     if (refMatch) {
       try {
         const claim = await claimReferralOnStart(pool, {
           referredUser: ctx.from,
           token: refMatch[1],
-          isNewUser: ctx.state?.isNewTelegramUser ?? null,
+          isNewUser: newUserOverride ?? ctx.state?.isNewTelegramUser ?? null,
         });
         if (claim?.credited) {
           const rewardText = formatMoney(claim.rewardMinor, claim.currency || 'INR');
@@ -77,7 +77,8 @@ export function registerEntryActions(bot, context) {
       return;
     }
     await showHome(ctx, false);
-  });
+  }
+  bot.command('start', (ctx) => handleStart(ctx));
 
   bot.command('menu', async (ctx) => {
     clearPrompt(ctx.from.id);
@@ -143,4 +144,5 @@ export function registerEntryActions(bot, context) {
       { reply_markup: { inline_keyboard: [[{ text: '🎛 Main Menu', callback_data: 'cc:home' }]] } },
     );
   });
+  return { handleStart };
 }

@@ -3607,6 +3607,11 @@ function bindWorkspaceEvents() {
                 </div>
 
                 <div class="field">
+                  <label class="field-label" for="start-msg-buttons">Welcome links (optional)</label>
+                  <textarea id="start-msg-buttons" class="textarea" placeholder="Support | https://t.me/your_support">${esc((cfg.startButtons || []).map(b => b.text + ' | ' + b.url).join('\n'))}</textarea>
+                  <div class="cell-sub">Up to 4 buttons, one Label | HTTPS URL per line. Account, Premium and Paid Files remain available.</div>
+                </div>
+                <div class="field">
                   <label class="field-label">Start Image (optional)</label>
                   <div class="segmented" id="start-img-tabs">
                     <button type="button" class="seg-btn" data-img-mode="none">None</button>
@@ -3764,7 +3769,15 @@ function bindWorkspaceEvents() {
         e.preventDefault();
         const saveBtn = document.getElementById('btn-save-start-msg');
         const msgVal = textEl.value.trim();
-        const body = { startMessage: msgVal };
+        const startButtons = document.getElementById('start-msg-buttons').value.split(/\r?\n/).filter(line => line.trim()).map(line => {
+          const split = line.indexOf('|');
+          return {text: split < 0 ? '' : line.slice(0, split).trim(), url: split < 0 ? '' : line.slice(split + 1).trim()};
+        });
+        if (startButtons.length > 4 || startButtons.some(b => !b.text || b.text.length > 64 || !b.url.startsWith('https://'))) {
+          toast('Use up to 4 welcome buttons, one Label | HTTPS URL per line.', true);
+          return;
+        }
+        const body = { startMessage: msgVal, startButtons };
 
         if (imageMode === 'none') {
           body.imageMode = 'none';
@@ -3792,7 +3805,7 @@ function bindWorkspaceEvents() {
         try {
           await api(`/api/panel/bots/${id}/start-message`, { method: 'PUT', body });
           toast(
-            !msgVal && body.imageMode === 'none'
+            !msgVal && !startButtons.length && body.imageMode === 'none'
               ? `Reset @${botName} to default /start message.`
               : `Custom /start saved for @${botName}!`,
           );

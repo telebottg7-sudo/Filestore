@@ -1,3 +1,4 @@
+import { normalizeStartButtons, normalizeStartMessage, renderStartMessageText, validateStartImageUrl } from '../delivery/start-message-repository.js';
 import { isAdmin } from './admin-guard.js';
 import { registerOwnerBotActions } from './controllers/owner-bot-controller.js';
 import { registerDeliveryJobActions } from './controllers/delivery-job-controller.js';
@@ -702,7 +703,8 @@ export const OWNER_MENU_CATEGORIES = {
         {
           "text": "🗄 Database Backup",
           "callback_data": "db:menu"
-        }
+        },
+        {"text":"✨ Welcome Editor","callback_data":"cc:welcome"}
       ]
     ]
   }
@@ -717,35 +719,46 @@ export function buildMainMenuKeyboard() {
   ]};
 }
 
+export const CREATOR_MENU_CATEGORIES = {
+  links: { title: '🔗 File & Link Studio', rows: [
+    [{text:'🔗 Single Link',callback_data:'cc:cmd_link'},{text:'📦 Batch Link',callback_data:'cc:cmd_batch'}],
+    [{text:'💎 Paid Link',callback_data:'cc:plink'},{text:'📋 My Links',callback_data:'cc:links:0'}],
+    [{text:'📁 My Files',callback_data:'cc:files:0'}],
+  ]},
+  setup: { title: '⚙️ Bot & Storage Setup', rows: [
+    [{text:'🤖 My Delivery Bot',callback_data:'cc:bots'},{text:'🌐 Web Control Panel',callback_data:'cc:webtok'}],
+  ]},
+  monetize: { title: '💸 Monetization', rows: [
+    [{text:'💎 Paid Link',callback_data:'cc:plink'},{text:'👑 Premium Plans',callback_data:'cc:cplans'}],
+    [{text:'🎁 Refer & Earn',callback_data:'cc:referral'},{text:'🌐 Web Control Panel',callback_data:'cc:webtok'}],
+  ]},
+};
+
 export function buildPublicMenuKeyboard() {
-  return {
-    inline_keyboard: [
-      [
-        { text: '🔗 Single Link', callback_data: 'cc:cmd_link' },
-        { text: '📦 Batch Link', callback_data: 'cc:cmd_batch' },
-      ],
-      [
-        { text: '💎 Paid Link', callback_data: 'cc:plink' },
-        { text: '📋 My Links', callback_data: 'cc:links:0' },
-      ],
-      [
-        { text: '🤖 My Delivery Bot', callback_data: 'cc:bots' },
-        { text: '🎁 Refer & Earn', callback_data: 'cc:referral' },
-      ],
-      [
-        { text: '📁 My Files', callback_data: 'cc:files:0' },
-        { text: '🌐 Web Control Panel', callback_data: 'cc:webtok' },
-      ],
-      [
-        { text: '📘 Link Guide', callback_data: 'cc:uguide:overview' },
-        { text: '↻ Refresh', callback_data: 'cc:home' },
-      ],
-    ],
-  };
+  return {inline_keyboard:[
+    [{text:'🔗 Files & Links',callback_data:'cc:creator:links'},{text:'⚙️ Bot Setup',callback_data:'cc:creator:setup'}],
+    [{text:'💸 Monetization',callback_data:'cc:creator:monetize'},{text:'💰 My Wallet',callback_data:'cc:me'}],
+    [{text:'📊 Workspace',callback_data:'cc:creator_workspace'},{text:'🎁 Refer & Earn',callback_data:'cc:referral'}],
+    [{text:'🌐 Web Control Panel',callback_data:'cc:webtok'},{text:'📘 Link Guide',callback_data:'cc:uguide:overview'}],
+  ]};
 }
 
 export function registerControlCenter(bot, config, logger, pool, options = {}) {
   const deliveryManager = config.deliveryManager;
+  let welcomeCache = null;
+  let welcomeExpires = 0;
+  let welcomeLoading = null;
+  async function loadWelcome() {
+    if (welcomeExpires > Date.now()) return welcomeCache;
+    if (!welcomeLoading) welcomeLoading = pool.query("SELECT value FROM app_settings WHERE key = 'main_welcome'")
+      .then(({rows}) => { welcomeCache = rows[0]?.value || {}; welcomeExpires = Date.now() + 60000; return welcomeCache; })
+      .catch(() => ({})).finally(() => { welcomeLoading = null; });
+    return welcomeLoading;
+  }
+  async function saveWelcome(value, userId) {
+    await pool.query("INSERT INTO app_settings (key, value, updated_by) VALUES ('main_welcome', $1::jsonb, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()", [JSON.stringify(value), userId]);
+    welcomeCache = value; welcomeExpires = Date.now() + 60000;
+  }
   const pendingPrompts = new Map();
   const broadcastDrafts = new Map();
   const shortenerDrafts = new Map();
@@ -878,8 +891,9 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     return renderView(ctx,section.title+'\n━━━━━━━━━━━━━━━━━━',{inline_keyboard:[...section.rows,[{text:'← Main Menu',callback_data:'cc:home'}]]},edit);
   }
 
-  async function showHome(ctx, edit = false) {
-    if (!isOwnerAdmin(ctx)) {
+  async function showCreatorWorkspace(ctx, edit = true) {
+    if (isOwnerAdmin(ctx)) return showHome(ctx, edit);
+    {
       const creatorId = Number(ctx.from.id);
       const displayName = escapeHtml(ctx.from?.first_name || ctx.from?.username || 'Creator');
       let lines = [
@@ -968,9 +982,57 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
           '<i>Send media here or choose an option below to create links or open the Web Control Panel.</i>',
         );
       }
-      return renderView(ctx, lines.join('\n'), buildPublicMenuKeyboard(), edit, true, { parse_mode: 'HTML' });
+      return renderView(ctx, lines.join('\n'), {inline_keyboard:[[{text:'↻ Refresh',callback_data:'cc:creator_workspace'},{text:'← Main Menu',callback_data:'cc:home'}]]}, edit, true, { parse_mode: 'HTML' });
     }
+  }
 
+  async function showCreatorWelcome(ctx, edit = false) {
+    const name = escapeHtml(ctx.from?.first_name || ctx.from?.username || 'Creator');
+    const cfg = await loadWelcome();
+    const defaultText = `✨ <b>FileStore Creator Hub</b>\n━━━━━━━━━━━━━━━━━━\n\n👋 Welcome, <b>${name}</b>!\n\nSend or forward media here to create a file link.\nManage your bots, earnings and links below.`;
+    const text = renderStartMessageText(cfg.text, ctx, bot.botInfo).slice(0, 3800).replace(/&[^;\s]*$/, '') || defaultText;
+    const keyboard = buildPublicMenuKeyboard();
+    keyboard.inline_keyboard.push(...normalizeStartButtons(cfg.buttons || []).map(button => [button]));
+    if (!edit && cfg.image && typeof ctx.replyWithPhoto === 'function') {
+      try {
+        if (text.length <= 1024) return await ctx.replyWithPhoto(cfg.image, {caption:text, parse_mode:'HTML',reply_markup:keyboard});
+        await ctx.replyWithPhoto(cfg.image);
+      } catch (error) { logger.warn({error:error.message}, 'Welcome image unavailable'); }
+    }
+    return renderView(ctx, text, keyboard, edit, true, {parse_mode:'HTML'});
+  }
+
+  async function showWelcomeEditor(ctx, edit = false) {
+    if (!isOwnerAdmin(ctx)) return;
+    return renderView(ctx, '✨ Welcome Editor\n━━━━━━━━━━━━━━━━━━\nCustomize the main creator welcome with these commands:\n\n/welcome text Your message\n/welcome image https://example.com/banner.jpg\n/welcome buttons Support | https://t.me/support\n\nUse one button per line (maximum 4). Use - to clear a field, or /welcome reset to restore defaults. Variables: {first_name}, {name}, {username}, {bot_name}.', {inline_keyboard:[[{text:'👁 Preview',callback_data:'cc:welcome_preview'}],[{text:'← Settings',callback_data:'cc:cat:tools'}]]}, edit);
+  }
+
+  bot.command('welcome', async (ctx) => {
+    if (!isOwnerAdmin(ctx) || (ctx.chat?.type && ctx.chat.type !== 'private')) return;
+    const input = (ctx.message?.text || '').replace(/^\/welcome(?:@\w+)?\s*/i,'');
+    if (!input) return showWelcomeEditor(ctx);
+    const match = /^(text|image|buttons|reset)(?:\s+([\s\S]*))?$/i.exec(input);
+    if (!match) return showWelcomeEditor(ctx);
+    try {
+      const field = match[1].toLowerCase();
+      const raw = match[2]?.trim() || '';
+      if (field === 'reset') await saveWelcome({},ctx.from.id);
+      else {
+        const next = {...await loadWelcome()};
+        if (field === 'text') next.text = normalizeStartMessage(raw === '-' ? '' : raw);
+        if (field === 'image') next.image = validateStartImageUrl(raw === '-' ? '' : raw);
+        if (field === 'buttons') next.buttons = normalizeStartButtons(raw === '-' || !raw ? [] : raw.split(/\r?\n/).map(line => {const i=line.indexOf('|'); return {text:i<0?'':line.slice(0,i),url:i<0?'':line.slice(i+1)};}));
+        await saveWelcome(next,ctx.from.id);
+      }
+      await ctx.reply('✅ Welcome settings saved.');
+      return showWelcomeEditor(ctx);
+    } catch (error) { return ctx.reply('❌ Could not save welcome: '+error.message); }
+  });
+  bot.action('cc:welcome', async (ctx) => { await safeAnswer(ctx); return showWelcomeEditor(ctx,true); });
+  bot.action('cc:welcome_preview', async (ctx) => { await safeAnswer(ctx); if (isOwnerAdmin(ctx)) return showCreatorWelcome(ctx,false); });
+
+  async function showHome(ctx, edit = false) {
+    if (!isOwnerAdmin(ctx)) return showCreatorWelcome(ctx, edit);
     let summaryLines = [];
     try {
       const [stats, health, autoDeleteMin] = await Promise.all([
@@ -2697,7 +2759,17 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     return renderView(ctx, lines.join('\n'), { inline_keyboard: keyboard }, edit, true, { parse_mode: 'HTML' });
   }
 
-  registerEntryActions(bot, { clearPrompt, clearShortenerDraft, shareLinksUi, paidLinksUi, walletUi, claimReferralOnStart, pool, config, formatMoney, escapeHtml, logger, showHome, showCloneBotScreen, isOwnerAdmin, getBotSlotSettings, sendStarsInvoice, showSlotUnlockScreen, showReferralScreen, safeAnswer, showUserGuide, showCreatorPlans, showGuide, getActivePrompt, getShortenerDraft, options });
+  bot.action(/^cc:creator:(links|setup|monetize)$/, async (ctx) => {
+    await safeAnswer(ctx);
+    if (isOwnerAdmin(ctx)) return showHome(ctx, true);
+    const section = CREATOR_MENU_CATEGORIES[ctx.match[1]];
+    return renderView(ctx, section.title+'\n━━━━━━━━━━━━━━━━━━', {inline_keyboard:[...section.rows,[{text:'← Main Menu',callback_data:'cc:home'}]]}, true);
+  });
+  bot.action('cc:creator_workspace', async (ctx) => {
+    await safeAnswer(ctx);
+    return showCreatorWorkspace(ctx, true);
+  });
+  const entryActions = registerEntryActions(bot, { clearPrompt, clearShortenerDraft, shareLinksUi, paidLinksUi, walletUi, claimReferralOnStart, pool, config, formatMoney, escapeHtml, logger, showHome, showCloneBotScreen, isOwnerAdmin, getBotSlotSettings, sendStarsInvoice, showSlotUnlockScreen, showReferralScreen, safeAnswer, showUserGuide, showCreatorPlans, showGuide, getActivePrompt, getShortenerDraft, options });
 
   registerHomeFileActions(bot, { clearPrompt, clearShortenerDraft, shareLinksUi, paidLinksUi, walletUi, safeAnswer, showHome, isOwnerAdmin, denyAdminOnly, showDashboard, showHealth, showStorage, showFiles, countUnusedFilesForOwner, getOwnerScope, pool, renderView, showFileDetail, disableUnusedFilesForOwner, disableFileByIdOrCode });
 
@@ -3654,5 +3726,5 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     walletUi.clearSession(userId);
   }
 
-  return { showHome, clearAllSessions };
+  return { showHome, clearAllSessions, resumeStart: entryActions.handleStart };
 }
