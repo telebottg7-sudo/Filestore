@@ -13,6 +13,11 @@ import { evaluateAccess } from '../src/access/access-manager.js';
 import { notifyCreatorSale } from '../src/wallet/notifications.js';
 import { buildPublicMenuKeyboard, registerControlCenter } from '../src/bot/control-center.js';
 import { createDeliveryBot } from '../src/delivery/bot.js';
+import { verifyFamPaySession } from '../src/payments/fampay.js';
+import { createStarsPayload, handleStarsSuccessfulPayment } from '../src/payments/telegram-stars.js';
+import { encryptBotToken } from '../src/security/token-encryption.js';
+import { PLATFORM_FEE_SETTINGS_KEY } from '../src/wallet/fee-repository.js';
+import { cacheDeletePrefix } from '../src/utils/cache.js';
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
 
@@ -236,7 +241,7 @@ test('evaluateAccess isolates Creator A Premium from Creator B and Platform Owne
         return { rowCount: 1, rows: [{ value: true }] };
       }
       if (sql.includes('FROM shortener_providers')) {
-        return { rowCount: 1, rows: [{ id: 1, name: 'TestShort', base_url: 'https://s.test', api_endpoint: 'https://s.test/api', api_key_ciphertext: 'enc', verification_mode: 'signed_callback', checkpoint_minutes: 60, priority: 10 }] };
+        return { rowCount: 1, rows: [{ id: 1, name: 'TestShort', base_url: 'https://s.test', api_endpoint: 'https://s.test/api', api_key_ciphertext: 'enc', verification_mode: 'provider_api', checkpoint_minutes: 60, priority: 10 }] };
       }
       return { rowCount: 0, rows: [] };
     },
@@ -442,4 +447,225 @@ test('Delivery Bot handles /start prem_<id>, /start cprem_<creatorId>, and creat
   assert.equal(invoices.length, 1);
   assert.equal(invoices[0].payload.currency, 'XTR');
   assert.equal(invoices[0].payload.prices[0].amount, 50);
+});
+
+test('verifyFamPaySession and handleStarsSuccessfulPayment credit creator wallet (including created_by fallback) with 0% default fee vs active owner fee', async () => {
+  cacheDeletePrefix('platform-fee:');
+  const TEST_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const BOT_TOKEN = '123456:TESTTOKEN';
+  const adminId = 1;
+  const creatorId = 7777;
+  const encryptedSecret = encryptBotToken(JSON.stringify({ gmailAppPassword: 'app-password-secret' }), TEST_KEY);
+
+  let feeSettings = { enabled: true, paidLinkFeeBps: 0, premiumFeeBps: 0 };
+  const walletState = createWalletMockState();
+  const feeLedger = [];
+  const memberships = [];
+  const notifications = [];
+  const notifyTelegram = {
+    async sendMessage(chatId, text) {
+      notifications.push({ chatId, text });
+    },
+  };
+
+  const session = {
+    id: 501,
+    user_telegram_id: 9001,
+    method: 'fampay',
+    purpose: 'premium',
+    plan_id: 21,
+    file_id: null,
+    batch_link_id: null,
+    paid_link_id: null,
+    expected_amount_minor: 9937,
+    currency: 'INR',
+    status: 'pending',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    metadata: { txnRef: 'FS501', baseAmountMinor: 9900 },
+    created_at: new Date(Date.now() - 10_000).toISOString(),
+  };
+
+  const starsSession = {
+    id: 502,
+    user_telegram_id: 9002,
+    method: 'telegram_stars',
+    purpose: 'premium',
+    plan_id: 22,
+    file_id: null,
+    batch_link_id: null,
+    paid_link_id: null,
+    expected_amount_minor: 50,
+    currency: 'XTR',
+    status: 'pending',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    metadata: { starsPrice: 50 },
+    created_at: new Date(Date.now() - 10_000).toISOString(),
+  };
+
+  let nextTxId = 700;
+  const transactions = new Map();
+
+  const query = async (sql, params = []) => {
+    const n = String(sql).replace(/\s+/g, ' ').trim();
+    if (n === 'BEGIN' || n === 'COMMIT' || n === 'ROLLBACK') return { rows: [], rowCount: 0 };
+    if (n.includes('SELECT value FROM app_settings WHERE key = $1')) {
+      return params[0] === PLATFORM_FEE_SETTINGS_KEY
+        ? { rows: [{ value: feeSettings }], rowCount: 1 }
+        : { rows: [], rowCount: 0 };
+    }
+    if (n.includes('FROM payment_sessions WHERE id = $1') || n.includes('FROM payment_sessions WHERE id=$1')) {
+      const s = Number(params[0]) === 501 ? session : Number(params[0]) === 502 ? starsSession : null;
+      return { rows: s ? [{ ...s }] : [], rowCount: s ? 1 : 0 };
+    }
+    if (n.includes('FROM payment_methods')) {
+      return {
+        rowCount: 1,
+        rows: [{
+          is_enabled: true,
+          public_config: { gmailEmail: 'pay@gmail.com', upiId: 'shop@fam', merchantName: 'Shop', receiptSender: 'no-reply@fampay.in' },
+          secret_ciphertext: encryptedSecret,
+          setup_status: 'configured',
+        }],
+      };
+    }
+    if (n.includes('SELECT 1 FROM payment_transactions') || n.includes('WHERE method = $1 AND external_transaction_id = $2')) {
+      return { rowCount: 0, rows: [] };
+    }
+    if (n.includes('INSERT INTO payment_provider_events')) return { rows: [{ id: 88, processing_status: 'received' }], rowCount: 1 };
+    if (n.includes('UPDATE payment_provider_events')) return { rows: [{ id: 88, processing_status: 'processed' }], rowCount: 1 };
+    if (n.includes('INSERT INTO payment_transactions')) {
+      const id = ++nextTxId;
+      const tx = {
+        id,
+        user_telegram_id: params[0],
+        method: params[1],
+        external_transaction_id: params[2],
+        utr: params[3],
+        purpose: params[4],
+        plan_id: params[5],
+        file_id: params[6],
+        batch_link_id: params[7],
+        paid_link_id: params[8],
+        amount_minor: Number(params[9]),
+        currency: params[10],
+        status: 'verified',
+        session_id: Number(params[11]),
+      };
+      transactions.set(id, tx);
+      return { rows: [{ ...tx }], rowCount: 1 };
+    }
+    if (n.includes("UPDATE payment_sessions SET status = 'verified'")) {
+      const target = Number(params[0]) === 501 ? session : starsSession;
+      target.status = 'verified';
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes('FROM payment_transactions WHERE id = $1')) {
+      const tx = transactions.get(Number(params[0]));
+      return { rows: tx ? [{ ...tx }] : [], rowCount: tx ? 1 : 0 };
+    }
+    if (n.includes('FROM premium_plans WHERE id=$1')) {
+      if (Number(params[0]) === 21) {
+        return { rows: [{ id: 21, name: 'Creator VIP', price_minor: 9900, currency: 'INR', duration_days: 30, owner_telegram_id: creatorId, created_by: creatorId }], rowCount: 1 };
+      }
+      // Fallback case: owner_telegram_id is null, created_by is creatorId (non-admin)
+      return { rows: [{ id: 22, name: 'Creator Stars VIP', price_minor: 4900, currency: 'INR', duration_days: 30, owner_telegram_id: null, created_by: creatorId }], rowCount: 1 };
+    }
+    if (n.includes('FROM premium_memberships')) return { rows: [], rowCount: 0 };
+    if (n.includes('INSERT INTO premium_memberships')) {
+      memberships.push({ userId: params[0], planId: params[1], ownerId: params[2] });
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes('INSERT INTO platform_fee_ledger')) {
+      const row = {
+        payment_transaction_id: Number(params[0]),
+        creator_telegram_id: Number(params[1]),
+        sale_type: params[2],
+        currency: params[4],
+        gross_amount_minor: Number(params[5]),
+        fee_bps: Number(params[6]),
+        fee_amount_minor: Number(params[7]),
+        net_amount_minor: Number(params[8]),
+      };
+      feeLedger.push(row);
+      return { rows: [{ id: feeLedger.length }], rowCount: 1 };
+    }
+    if (n.includes("UPDATE payment_transactions SET status='applied'")) {
+      transactions.get(Number(params[0])).status = 'applied';
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes("UPDATE payment_sessions SET status='applied'")) {
+      const target = Number(params[0]) === 501 ? session : starsSession;
+      target.status = 'applied';
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes('pg_advisory_xact_lock') || n.includes('INSERT INTO activity_logs')) return { rows: [], rowCount: 1 };
+    return walletState.query(sql, params);
+  };
+
+  const pool = { query, connect: async () => ({ query, release() {} }) };
+  const fakeImapFactory = () => ({
+    async connect() {},
+    async getMailboxLock() { return { release() {} }; },
+    async search() { return [101]; },
+    async *fetch() {
+      yield {
+        uid: 101,
+        internalDate: new Date(),
+        envelope: {
+          from: [{ name: 'FamPay', address: 'no-reply@fampay.in' }],
+          subject: 'You received ₹99.37',
+          messageId: '<fp-cprem-101@fampay.in>',
+        },
+        source: Buffer.from('Authentication-Results: mx.google.com; dmarc=pass header.from=fampay.in;\r\nContent-Type: text/plain\r\n\r\nYou received ₹99.37 via UPI. UTR: 998877665544 Ref FS501'),
+      };
+    },
+    async logout() {},
+  });
+
+  // 1) FamPay checkout with 0% fee -> 100% of plan price (9900 INR) credited to creator, zero platform_fee_ledger rows
+  const fpRes = await verifyFamPaySession(
+    pool,
+    { tokenEncryptionKey: TEST_KEY, adminIds: [adminId], notifyTelegram },
+    501,
+    { userId: 9001, submittedUtr: '998877665544', imapClientFactory: fakeImapFactory, notifyTelegram },
+  );
+  assert.equal(fpRes.status, 'verified');
+  assert.equal(walletState.wallets.get(`${creatorId}:INR`).available_minor, 9900);
+  assert.equal(feeLedger.length, 0);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].chatId, creatorId);
+  assert.match(notifications[0].text, /\+99\.00 INR/);
+  assert.doesNotMatch(notifications[0].text, /Platform Fee/);
+
+  // 2) Owner enables 10% fee on Premium -> Stars checkout on plan with created_by=creatorId deducts 10% (5 XTR), credits 45 XTR
+  feeSettings = { enabled: true, paidLinkFeeBps: 0, premiumFeeBps: 1000 };
+  const buyerReplies = [];
+  const starsCtx = {
+    from: { id: 9002 },
+    telegram: notifyTelegram,
+    reply: async (text) => { buyerReplies.push(text); },
+    message: {
+      successful_payment: {
+        currency: 'XTR',
+        total_amount: 50,
+        invoice_payload: createStarsPayload(BOT_TOKEN, 502),
+        telegram_payment_charge_id: 'tg_charge_creator_prem_502',
+        provider_payment_charge_id: 'prov_502',
+      },
+    },
+  };
+  const handled = await handleStarsSuccessfulPayment(pool, starsCtx, BOT_TOKEN, logger, [adminId], notifyTelegram);
+  assert.equal(handled, true);
+  assert.equal(walletState.wallets.get(`${creatorId}:XTR`).available_minor, 45);
+  assert.equal(feeLedger.length, 1);
+  assert.equal(feeLedger[0].sale_type, 'premium');
+  assert.equal(feeLedger[0].fee_bps, 1000);
+  assert.equal(feeLedger[0].fee_amount_minor, 5);
+  assert.equal(feeLedger[0].net_amount_minor, 45);
+  assert.equal(memberships[1].ownerId, creatorId);
+  assert.equal(notifications.length, 2);
+  assert.match(notifications[1].text, /Sale Price:<\/b> <code>50 ⭐<\/code>/);
+  assert.match(notifications[1].text, /Platform Fee \(10%\):<\/b> <code>-5 ⭐<\/code>/);
+  assert.match(notifications[1].text, /Net Credited:<\/b> <code>\+45 ⭐<\/code>/);
+  assert.match(buyerReplies[0], /Telegram Stars payment successful/);
 });

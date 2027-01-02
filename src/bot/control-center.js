@@ -54,6 +54,8 @@ import {
   setForceSubEnabled,
   removeForceSubChannel,
   setForceSubGlobal,
+  getForceSubChannelByChatId,
+  updateForceSubChannelMode,
 } from '../access/force-sub-repository.js';
 import {
   listShortenerProviders,
@@ -143,6 +145,7 @@ import {
   claimReferralOnStart,
 } from '../wallet/referral-repository.js';
 
+import { getPlatformFeeSettings, setPlatformFeeSettings } from '../wallet/fee-repository.js';
 import { registerShareLinksUi } from './share-links-ui.js';
 import { registerPaidLinksUi } from './paid-links-ui.js';
 import { registerWalletUi } from './wallet-ui.js';
@@ -153,6 +156,8 @@ import {
   safeAnswer,
   validateStorageChannel,
   validateForceSubChannel,
+  generateForceSubInviteLink,
+  normalizeForceSubMode,
 } from './telegram-utils.js';
 import {
   parsePositiveInt,
@@ -165,6 +170,8 @@ import {
 const PROMPT_TTL_MS = 5 * 60 * 1000;
 const FILES_PAGE_SIZE = 5;
 const OWNER_ONLY_PROMPTS = new Set([
+  'fee_prem',
+  'fee_paid',
   'plan_add',
   'plan_stars_single',
   'stars_plan',
@@ -423,6 +430,8 @@ const PROMPT_CONFIGS = {
     back: 'cc:bots',
     prompt: '🔄 Send the new @BotFather token to replace this Delivery Bot.\n🔒 Your message will be deleted immediately, and all existing links stay active.',
   },
+  fee_prem: { prompt: 'Enter Creator Premium Plans fee percentage (0–100, subject to configured maximum).', back: 'cc:fees' },
+  fee_paid: { prompt: 'Enter paid links fee percentage (subject to configured maximum).', back: 'cc:fees' },
   force_sub_add: {
     back: 'cc:fsub',
     prompt: '🔒 Send the channel identifier and HTTPS join link separated by a space:\n<channel_id or @username> <https://t.me/...>',
@@ -542,58 +551,170 @@ const PROMPT_CONFIGS = {
   },
 };
 
+export const OWNER_MENU_CATEGORIES = {
+  "stats": {
+    "title": "Dashboard & Health",
+    "rows": [
+      [
+        {
+          "text": "📊 Dashboard",
+          "callback_data": "cc:dash"
+        },
+        {
+          "text": "🩺 Health",
+          "callback_data": "cc:health"
+        }
+      ],
+      [
+        {
+          "text": "↻ Refresh Overview",
+          "callback_data": "cc:home"
+        }
+      ]
+    ]
+  },
+  "links": {
+    "title": "Links & Media",
+    "rows": [
+      [
+        {
+          "text": "🔗 Single Link (/link)",
+          "callback_data": "cc:cmd_link"
+        },
+        {
+          "text": "📦 Batch Link (/Batch)",
+          "callback_data": "cc:cmd_batch"
+        }
+      ],
+      [
+        {
+          "text": "💎 Paid Link (/plink)",
+          "callback_data": "cc:plink"
+        },
+        {
+          "text": "📁 Indexed Files",
+          "callback_data": "cc:files:0"
+        }
+      ]
+    ]
+  },
+  "infra": {
+    "title": "Infrastructure",
+    "rows": [
+      [
+        {
+          "text": "🗄 Storage Channels",
+          "callback_data": "cc:storage"
+        },
+        {
+          "text": "🤖 Delivery Bots",
+          "callback_data": "cc:bots"
+        }
+      ],
+      [
+        {
+          "text": "📦 Delivery Jobs",
+          "callback_data": "cc:jobs"
+        },
+        {
+          "text": "⏱ Auto-Delete",
+          "callback_data": "cc:autodel"
+        }
+      ],
+      [
+        {
+          "text": "🌐 All Delivery Bots",
+          "callback_data": "cc:all_bots:0"
+        }
+      ]
+    ]
+  },
+  "access": {
+    "title": "Access & Monetization",
+    "rows": [
+      [
+        {
+          "text": "🔒 Force-Sub",
+          "callback_data": "cc:fsub"
+        },
+        {
+          "text": "🔗 Shorteners",
+          "callback_data": "cc:short"
+        }
+      ],
+      [
+        {
+          "text": "💎 Premium Plans",
+          "callback_data": "cc:plans"
+        }
+      ]
+    ]
+  },
+  "money": {
+    "title": "Payments & Wallet",
+    "rows": [
+      [
+        {
+          "text": "💳 Payments",
+          "callback_data": "cc:payments"
+        },
+        {
+          "text": "💸 Withdrawals",
+          "callback_data": "cc:wdq:pending:0"
+        }
+      ],
+      [
+        {
+          "text": "💰 Balance (/me)",
+          "callback_data": "cc:me"
+        },
+        {
+          "text": "💰 Platform Fees",
+          "callback_data": "cc:fees"
+        }
+      ]
+    ]
+  },
+  "tools": {
+    "title": "Tools & Settings",
+    "rows": [
+      [
+        {
+          "text": "📖 Command Guide",
+          "callback_data": "cc:guide:main"
+        },
+        {
+          "text": "🛡 /admin Commands",
+          "callback_data": "cc:admin_cmds:home"
+        }
+      ],
+      [
+        {
+          "text": "🌐 Web Panel Token",
+          "callback_data": "cc:webtok"
+        },
+        {
+          "text": "👑 Broadcast for Creator",
+          "callback_data": "cc:owner_broadcast"
+        }
+      ],
+      [
+        {
+          "text": "🗄 Database Backup",
+          "callback_data": "db:menu"
+        }
+      ]
+    ]
+  }
+};
+
 export function buildMainMenuKeyboard() {
-  return {
-    inline_keyboard: [
-      [
-        { text: '📊 Dashboard', callback_data: 'cc:dash' },
-        { text: '🩺 Health', callback_data: 'cc:health' },
-      ],
-      [
-        { text: '🔗 Single Link (/link)', callback_data: 'cc:cmd_link' },
-        { text: '📦 Batch Link (/Batch)', callback_data: 'cc:cmd_batch' },
-      ],
-      [
-        { text: '🗄 Storage Channels', callback_data: 'cc:storage' },
-        { text: '🤖 Delivery Bots', callback_data: 'cc:bots' },
-      ],
-      [
-        { text: '📦 Delivery Jobs', callback_data: 'cc:jobs' },
-        { text: '⏱ Auto-Delete', callback_data: 'cc:autodel' },
-      ],
-      [
-        { text: '🔒 Force-Sub', callback_data: 'cc:fsub' },
-        { text: '🔗 Shorteners', callback_data: 'cc:short' },
-      ],
-      [
-        { text: '💎 Premium Plans', callback_data: 'cc:plans' },
-        { text: '💳 Payments', callback_data: 'cc:payments' },
-      ],
-      [
-        { text: '💎 Paid Link (/plink)', callback_data: 'cc:plink' },
-        { text: '💸 Withdrawals', callback_data: 'cc:wdq:pending:0' },
-      ],
-      [
-        { text: '💰 Balance (/me)', callback_data: 'cc:me' },
-        { text: '📖 Command Guide', callback_data: 'cc:guide:main' },
-      ],
-      [
-        { text: '🛡 /admin Commands', callback_data: 'cc:admin_cmds:home' },
-        { text: '🌐 Web Panel Token', callback_data: 'cc:webtok' },
-      ],
-      [
-        { text: '👑 Broadcast for Creator', callback_data: 'cc:owner_broadcast' },
-        { text: '🌐 All Delivery Bots', callback_data: 'cc:all_bots:0' },
-      ],
-      [
-        { text: '🗄 Database Backup', callback_data: 'db:menu' },
-      ],
-      [
-        { text: '📁 Indexed Files', callback_data: 'cc:files:0' },
-        { text: '↻ Refresh Overview', callback_data: 'cc:home' },
-      ],
-    ],
-  };
+  return {inline_keyboard:[
+    [{text:'📊 Dashboard & Health',callback_data:'cc:cat:stats'},{text:'🔗 Links & Media',callback_data:'cc:cat:links'}],
+    [{text:'🤖 Infrastructure',callback_data:'cc:cat:infra'},{text:'🔒 Access & Monetization',callback_data:'cc:cat:access'}],
+    [{text:'💳 Payments & Wallet',callback_data:'cc:cat:money'},{text:'⚙ Tools & Settings',callback_data:'cc:cat:tools'}],
+    [{text:'↻ Refresh Overview',callback_data:'cc:home'}]
+  ]};
 }
 
 export function buildPublicMenuKeyboard() {
@@ -749,6 +870,13 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       walletUi.clearSession(userId);
     },
   });
+
+  async function showOwnerCategory(ctx, category, edit = true) {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const section=OWNER_MENU_CATEGORIES[category];
+    if (!section) return showHome(ctx,edit);
+    return renderView(ctx,section.title+'\n━━━━━━━━━━━━━━━━━━',{inline_keyboard:[...section.rows,[{text:'← Main Menu',callback_data:'cc:home'}]]},edit);
+  }
 
   async function showHome(ctx, edit = false) {
     if (!isOwnerAdmin(ctx)) {
@@ -1591,7 +1719,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
         globalEnabled
           ? { text: ownerId === null ? '🌐 Global OFF' : '🛑 Force-Sub OFF', callback_data: 'cc:fsub_g:0' }
           : { text: ownerId === null ? '🌐 Global ON' : '✅ Force-Sub ON', callback_data: 'cc:fsub_g:1' },
-        { text: '➕ Add Channel', callback_data: 'cc:prompt:force_sub_add' },
+        { text: '➕ Add Channel', callback_data: 'cc:fsub_add_menu' },
       ],
       ...channels.slice(0, 8).map((c) => [
         { text: `${c.is_enabled ? '🟢' : '⚪'} ${(c.title ?? String(c.telegram_chat_id)).slice(0, 28)}`, callback_data: `cc:fsub_ch:${c.id}` },
@@ -1623,6 +1751,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
       `📢 Title: ${ch.title ?? 'Untitled'}`,
       `🆔 Chat ID: ${ch.telegram_chat_id}`,
       `🔗 Join URL: ${ch.join_url}`,
+      `🎛 Mode: ${ch.mode === 'request' ? 'Request to Join' : 'Normal'}`,
       `📌 Status: ${ch.is_enabled ? '🟢 Enabled' : '⏸ Disabled'}`,
       `🧪 Last test: ${ch.last_test_status}`,
     ].join('\n');
@@ -1633,6 +1762,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
           ? { text: '⏸ Disable', callback_data: `cc:fsub_dis:${ch.id}` }
           : { text: '✅ Enable', callback_data: `cc:fsub_en:${ch.id}` },
       ],
+      [{ text: ch.mode === 'request' ? 'Switch to Normal' : 'Switch to Request', callback_data: `cc:fsub_mode:${ch.id}:${ch.mode === 'request' ? 'normal' : 'request'}` }, { text: 'Regenerate Link', callback_data: `cc:fsub_regen:${ch.id}` }],
       confirmDelete
         ? [
             { text: '⚠ Confirm Remove', callback_data: `cc:fsub_rm_ok:${ch.id}` },
@@ -1956,6 +2086,17 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     return renderView(ctx, text, { inline_keyboard: rows }, edit, true, { parse_mode: 'HTML' });
   }
 
+  async function showPlatformFees(ctx, edit = true) {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const fee = await getPlatformFeeSettings(pool, {bypassCache:true});
+    const text = ['💰 Creator Platform Fees','━━━━━━━━━━━━━━━━━━', fee.enabled ? 'Enabled' : 'Paused (0% charged)', 'Paid links: ' + fee.paidLinkFeeBps/100 + '%', 'Creator Premium Plans: ' + fee.premiumFeeBps/100 + '%'].join('\n');
+    return renderView(ctx,text,{inline_keyboard:[
+      [{text:fee.enabled?'Pause fees':'Enable fees',callback_data:'cc:fee_tog'}],
+      [{text:'Paid link fee',callback_data:'cc:prompt:fee_paid'},{text:'Premium fee',callback_data:'cc:prompt:fee_prem'}],
+      [{text:'← Payments',callback_data:'cc:payments'},{text:'← Main Menu',callback_data:'cc:home'}]
+    ]},edit);
+  }
+
   async function showPaymentsHub(ctx, edit = false) {
     const stats = await getPaymentReconciliationStats(pool);
     const keyboard = {
@@ -1976,6 +2117,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
           { text: '⚠ Recovery Queue', callback_data: 'cc:pay_rec' },
           { text: '⏳ Expired Sessions', callback_data: 'cc:pay_sessions' },
         ],
+        [{ text: '💰 Platform Fees', callback_data: 'cc:fees' }],
         [
           { text: '↻ Refresh', callback_data: 'cc:payments' },
           { text: '← Main Menu', callback_data: 'cc:home' },
@@ -2559,7 +2701,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
 
   registerHomeFileActions(bot, { clearPrompt, clearShortenerDraft, shareLinksUi, paidLinksUi, walletUi, safeAnswer, showHome, isOwnerAdmin, denyAdminOnly, showDashboard, showHealth, showStorage, showFiles, countUnusedFilesForOwner, getOwnerScope, pool, renderView, showFileDetail, disableUnusedFilesForOwner, disableFileByIdOrCode });
 
-  registerSectionNavigationActions(bot, { safeAnswer, showBots, isOwnerAdmin, denyAdminOnly, showJobs, showForceSub, showShorteners, showPlans, showCreatorPlans, showPaymentsHub, showPaymentMethods, showFamPayConfig, showStarsConfig, showPaymentRecovery, showExpiredSessions, showPaidLinks, showPaidRequests, showBatchLinks, showBatchRequests, showAutoDelete, showAutoDeleteFailed, showGuide, showUserGuide });
+  registerSectionNavigationActions(bot, { safeAnswer, showOwnerCategory, showPlatformFees, showBots, isOwnerAdmin, denyAdminOnly, showJobs, showForceSub, showShorteners, showPlans, showCreatorPlans, showPaymentsHub, showPaymentMethods, showFamPayConfig, showStarsConfig, showPaymentRecovery, showExpiredSessions, showPaidLinks, showPaidRequests, showBatchLinks, showBatchRequests, showAutoDelete, showAutoDeleteFailed, showGuide, showUserGuide });
 
   registerStorageActions(bot, { safeAnswer, showStorageDetail, getOwnerScope, findOwnedStorageRow, validateStorageChannel, pool, updateStorageTest, isOwnerAdmin, setPrimaryStorageChannel, setStorageEnabled, removeStorageChannel, showStorage });
 
@@ -2569,7 +2711,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
 
   registerDeliveryJobActions(bot, { isOwnerAdmin, denyAdminOnly, retryFailedDeliveryJob, pool, safeAnswer, showJobs });
 
-  registerForceSubActions(bot, { pool, setForceSubGlobal, getOwnerScope, safeAnswer, showForceSub, showForceSubDetail, findOwnedForceSubRow, validateForceSubChannel, isOwnerAdmin, removeForceSubChannel, setForceSubEnabled });
+  registerForceSubActions(bot, { pool, setForceSubGlobal, getOwnerScope, safeAnswer, renderView, setPrompt, showForceSub, showForceSubDetail, findOwnedForceSubRow, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, updateForceSubChannelMode, isOwnerAdmin, removeForceSubChannel, setForceSubEnabled });
 
   registerShortenerActions(bot, { getOwnerScope, pool, safeAnswer, setCreatorCheckpointEnabled, showShorteners, clearShortenerDraft, setPrompt, renderView, PROMPT_CONFIGS, getShortenerDraft, clearPrompt, listShortenerProviders, deriveUniqueShortenerName, addShortenerProvider, config, getShortenerProviderById, decryptShortenerApiKey, getShareableBotUsername, shortenUrlWithProvider, markShortenerTest, showShortenerDetail, setShortenerEnabled, showShortenerEdit, setShortenerDuration, setShortenerPriority, removeShortenerProvider });
 
@@ -2580,7 +2722,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
 
   registerCreatorPlanActions(bot, { safeAnswer, showCreatorPlanDetail, getOwnerScope, setPremiumPlanEnabled, pool, removePremiumPlan, showCreatorPlans, getPremiumPlanById, setPrompt, renderView });
 
-  registerGatewayActions(bot, { isOwnerAdmin, denyAdminOnly, pool, enableTelegramStars, safeAnswer, showPaymentMethods, showStarsConfig, disablePaymentMethod, testTelegramStars, enableFamPay, config, showFamPayConfig, testFamPayImapConnection, maskEmail, markPaymentMethodTest });
+  registerGatewayActions(bot, { isOwnerAdmin, denyAdminOnly, pool, enableTelegramStars, safeAnswer, showPaymentMethods, showStarsConfig, disablePaymentMethod, testTelegramStars, enableFamPay, config, showFamPayConfig, testFamPayImapConnection, maskEmail, markPaymentMethodTest, getPlatformFeeSettings, setPlatformFeeSettings, showPlatformFees });
 
   registerPaidLinkActions(bot, { safeAnswer, showPaidLinkDetail, deletePaidFileLink, pool, getOwnerScope, showPaidLinks, getPaidFileLinkByIdOrCode, setPaidFileLinkEnabled, disablePaidFileLink, isOwnerAdmin, denyAdminOnly, confirmPaidFilePurchase, getPaidFileLink, showPaidRequests, showBatchLinkDetail, deletePaidBatchLink, showBatchLinks, getPaidBatchByIdOrCode, setPaidBatchLinkEnabled, disablePaidBatchLink, confirmPaidBatchPurchase, getPaidBatch, showBatchRequests });
 
@@ -2676,7 +2818,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
 
   registerPromptActions(bot, { OWNER_ONLY_PROMPTS, isOwnerAdmin, denyAdminOnly, setPrompt, deliveryManager, pool, listStorageChannels, getCreatorSlotsSnapshot, clearPrompt, safeAnswer, showSlotUnlockScreen, renderView, getActivePrompt, getShortenerDraft, clearShortenerDraft });
 
-  registerForwardedMessageActions(bot, { getActivePrompt, clearPrompt, getOwnerScope, validateStorageChannel, isOwnerAdmin, pool, saveStorageChannel, deliveryManager, pickCreatorBroadcastBot, parseBroadcastContent, showBroadcastPreview });
+  registerForwardedMessageActions(bot, { getActivePrompt, clearPrompt, getOwnerScope, validateStorageChannel, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, getForceSubChannelByChatId, isOwnerAdmin, pool, saveStorageChannel, saveForceSubChannel, deliveryManager, pickCreatorBroadcastBot, parseBroadcastContent, showBroadcastPreview });
 
   // Text handler for guided interactive prompts
   bot.on('text', async (ctx, next) => {
@@ -2832,16 +2974,21 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
           );
         }
         case 'force_sub_add': {
-          const [channelInput, joinUrl] = text.split(/\s+/);
-          if (!channelInput || !joinUrl) throw new Error('Provide both <channel_id|@username> and <https_join_url>.');
-          const parsedUrl = new URL(joinUrl);
-          if (parsedUrl.protocol !== 'https:') throw new Error('Join link must use HTTPS.');
+          const [channelInput, modeArg] = text.split(/\s+/);
+          if (!channelInput) throw new Error('Provide a channel ID or @username.');
+          const mode = normalizeForceSubMode(modeArg ?? active.meta?.mode ?? 'normal');
           const chat = await validateForceSubChannel(ctx, parseStorageIdentifier(channelInput), { requireUserAdmin: !isOwnerAdmin(ctx) });
-          const saved = await saveForceSubChannel(pool, chat, parsedUrl.toString(), ctx.from.id, ownerId);
-          return ctx.reply(
-            `🔒 Force-Sub Channel Saved!\n━━━━━━━━━━━━━━━━━━\n📢 ${saved.title ?? 'Channel'}\n🆔 ID: ${saved.telegram_chat_id}`,
-            { reply_markup: backKeyboard },
-          );
+          const existing = await getForceSubChannelByChatId(pool, chat.id, ownerId);
+          const joinUrl = await generateForceSubInviteLink(ctx.telegram, chat, mode, { previousLink: existing?.invite_link_auto ? existing.join_url : null });
+          const saved = await saveForceSubChannel(pool, chat, joinUrl, ctx.from.id, ownerId, { mode, inviteLinkAuto: true });
+          return ctx.reply('🔒 Force-Sub Channel Saved!\n' + saved.title + '\nMode: ' + mode + '\n' + saved.join_url, { reply_markup: backKeyboard });
+        }
+        case 'fee_prem':
+        case 'fee_paid': {
+          const premium = active.action === 'fee_prem';
+          const result = await setPlatformFeeSettings(pool, premium ? {premiumFeePercent:text} : {paidLinkFeePercent:text}, ctx.from.id);
+          const fee = (premium ? result.premiumFeeBps : result.paidLinkFeeBps) / 100;
+          return ctx.reply((premium ? 'Creator Premium Plans' : 'Paid links') + ' fee updated to ' + fee + '%', {reply_markup:backKeyboard});
         }
         case 'plan_add': {
           const fields = text.split('|').map((v) => v.trim());

@@ -1,3 +1,4 @@
+import { notifyCreatorSale } from '../../wallet/notifications.js';
 // Owner authorization is enforced by the router before invoking this module.
 export async function handleOwnerPaymentRoutes({req,res,method,pathname,auth,pool,config,state,parsedUrl,sendJson,readJsonBody,searchPaymentTransactions,listPaymentTransactions,listPaymentMethods,applyVerifiedPayment,adminIds,disablePaymentMethod,enableFamPay,enableTelegramStars,loadFamPayConfig,saveFamPayConfig,testFamPayImapConnection,loadStarsConfig,testTelegramStars,verifyFamPaySession,listExpiredPaymentSessions,listPaymentRecoveryFailures,getPaymentTransactionDetail,getPaymentAnalytics}) {
   const reply=(status,body)=>{sendJson(res,status,body);return true;};
@@ -46,6 +47,7 @@ export async function handleOwnerPaymentRoutes({req,res,method,pathname,auth,poo
   const reconcile=pathname.match(/^\/api\/panel\/owner\/payments\/(\d+)\/reconcile$/);
   if(method==='POST'&&reconcile){
     const result=await applyVerifiedPayment(pool,Number(reconcile[1]),{adminIds});
+    if(result.applied && result.creatorCredit && state.notifyTelegram) void notifyCreatorSale(state.notifyTelegram,result.creatorCredit).catch(()=>{});
     return reply(200,{ok:true,result});
   }
   const toggle=pathname.match(/^\/api\/panel\/owner\/gateways\/(fampay|telegram_stars)\/toggle$/);

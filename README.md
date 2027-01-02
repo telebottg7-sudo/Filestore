@@ -240,7 +240,7 @@ BACKUP_DATABASE_URL=
 
 Keep any existing `TOKEN_ENCRYPTION_KEY` if explicitly configured (it decrypts saved bot tokens).
 
-The default `Dockerfile` includes PostgreSQL 18 client tools (`pg_dump` and `pg_restore`). Select Docker deployment using this file rather than a Node-only buildpack when using backups. `Dockerfile.backup` remains supported. PostgreSQL clients must be compatible with the database server; use build argument POSTGRES_CLIENT_MAJOR if needed. `/database` and `/backup` report a safe diagnostic for missing tools, connection, version, quota, disk and upload failures.
+The default `Dockerfile` includes PostgreSQL 18 client tools (`pg_dump` and `pg_restore`). Docker deployment is recommended for full PostgreSQL compatibility. If pg_dump is absent (for example, a Node-only AI Studio runtime), encrypted backups automatically use the built-in Node PostgreSQL snapshot for supported public-schema FileStore tables. Provider-managed schemas are excluded, and unsupported public-schema objects require pg_dump. Node snapshots restore without pg_restore; native dumps still require pg_restore. `Dockerfile.backup` remains supported. PostgreSQL clients must be compatible with the database server; use build argument POSTGRES_CLIENT_MAJOR if needed. `/database` and `/backup` report a safe diagnostic for missing tools, connection, version, quota, disk and upload failures.
 Neon pooled URLs are automatically converted to their corresponding direct hostname for dumps. Prefer direct PostgreSQL URLs: `DATABASE_BACKUP_URL` for the primary and
 `STANDBY_DATABASE_DIRECT_URL` for standby when the normal app uses pooler endpoints.
 The direct URLs must match their respective databases. When connecting to non-TLS local

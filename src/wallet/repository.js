@@ -222,11 +222,14 @@ export async function requestWithdrawal(pool, { userId, amountMinor = null, upiI
     }
 
     const withdrawAmount = amountMinor === null || amountMinor === undefined ? available : Number(amountMinor);
-    if (!Number.isSafeInteger(withdrawAmount) || withdrawAmount < MIN_WITHDRAWAL_INR_MINOR) {
+    if (!Number.isSafeInteger(withdrawAmount) || withdrawAmount <= 0) {
+      throw new Error('Withdrawal amount must be greater than zero.');
+    }
+    if (withdrawAmount < MIN_WITHDRAWAL_INR_MINOR) {
       throw new Error(`Withdrawal amount must be at least ₹${(MIN_WITHDRAWAL_INR_MINOR / 100).toFixed(2)} INR.`);
     }
     if (withdrawAmount > available) {
-      throw new Error(`Insufficient balance. Available: ₹${(available / 100).toFixed(2)} INR.`);
+      throw new Error(`Insufficient balance. Available: ₹${(available / 100).toFixed(2)} INR. Enter an amount equal to or less than your available balance.`);
     }
 
     const updatedWallet = await client.query(

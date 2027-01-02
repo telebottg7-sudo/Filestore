@@ -248,6 +248,16 @@ export async function addShortenerProvider(pool, config, input, adminId, ownerId
     throw new Error('TOKEN_ENCRYPTION_KEY is required to store shortener API keys.');
   }
   const encryptedKey = input.apiKey ? encryptBotToken(input.apiKey, config.tokenEncryptionKey) : null;
+  const apiKeyParam = input.apiKeyParam || 'api';
+  const targetUrlParam = input.targetUrlParam || 'url';
+  const responseUrlPath = input.responseUrlPath || 'shortenedUrl';
+  const responseFormat = ['json', 'text'].includes(input.responseFormat) ? input.responseFormat : 'json';
+  const rawMinutes = input.checkpointMinutes ?? input.durationMinutes;
+  const checkpointMinutes = Number.isInteger(Number(rawMinutes)) ? Number(rawMinutes) : 1440;
+  const priority = Number.isInteger(Number(input.priority)) ? Number(input.priority) : 100;
+  const verificationMode = ['unverified', 'provider_api'].includes(input.verificationMode)
+    ? input.verificationMode
+    : 'unverified';
   const enabled = Boolean(input.enabled);
   const normalizedOwner = ownerId === null || ownerId === undefined ? null : Number(ownerId);
   const { rows } = await pool.query(
@@ -265,13 +275,13 @@ export async function addShortenerProvider(pool, config, input, adminId, ownerId
       input.baseUrl,
       input.apiEndpoint,
       encryptedKey,
-      input.apiKeyParam,
-      input.targetUrlParam,
-      input.responseUrlPath,
-      input.responseFormat,
-      input.checkpointMinutes,
-      input.priority,
-      input.verificationMode,
+      apiKeyParam,
+      targetUrlParam,
+      responseUrlPath,
+      responseFormat,
+      checkpointMinutes,
+      priority,
+      verificationMode,
       enabled,
       adminId,
       normalizedOwner,
@@ -341,7 +351,6 @@ export async function setShortenerEnabled(pool, id, enabled, ownerId = undefined
   const { rows } = await pool.query(
     `UPDATE shortener_providers
      SET is_enabled = $2,
-         verification_mode = CASE WHEN $2 = TRUE AND verification_mode = 'unverified' THEN 'callback' ELSE verification_mode END,
          updated_at = NOW()
      WHERE ${where}
      RETURNING id, name, verification_mode, is_enabled`,

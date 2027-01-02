@@ -17,7 +17,7 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             apiEndpoint: p.api_endpoint,
             isEnabled: Boolean(p.is_enabled),
             priority: Number(p.priority),
-            durationMinutes: Number(p.checkpoint_duration_minutes),
+            durationMinutes: Number(p.checkpoint_minutes ?? p.checkpoint_duration_minutes ?? 1440),
             lastTestStatus: p.last_test_status,
             lastTestError: p.last_test_error,
             lastTestedAt: p.last_tested_at,
@@ -52,8 +52,14 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             baseUrl: urls.baseUrl,
             apiEndpoint: urls.apiEndpoint,
             apiKey,
-            durationMinutes,
+            apiKeyParam: 'api',
+            targetUrlParam: 'url',
+            responseUrlPath: 'shortenedUrl',
+            responseFormat: 'json',
+            checkpointMinutes: durationMinutes,
             priority,
+            verificationMode: 'unverified',
+            enabled: false,
           },
           auth.userId,
           ownerScope,
@@ -67,7 +73,7 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             apiEndpoint: created.api_endpoint,
             isEnabled: Boolean(created.is_enabled),
             priority: Number(created.priority),
-            durationMinutes: Number(created.checkpoint_duration_minutes),
+            durationMinutes: Number(created.checkpoint_minutes ?? created.checkpoint_duration_minutes ?? durationMinutes),
           },
         });
       }
@@ -89,12 +95,12 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
         const provider = await getShortenerProviderById(pool, id, ownerScope);
         if (!provider) return respond(res, 404, { error: 'Shortener provider not found.' });
         try {
-          const apiKey = decryptShortenerApiKey(provider, config);
-          const result = await shortenUrlWithProvider(provider, apiKey, 'https://t.me/Telegram');
-          await markShortenerTest(pool, id, 'ok', null, ownerScope);
+          const apiKey = decryptShortenerApiKey(provider, config.tokenEncryptionKey);
+          const result = await shortenUrlWithProvider(provider, 'https://t.me/Telegram', apiKey);
+          await markShortenerTest(pool, id, 'ok', null);
           return respond(res, 200, { ok: true, shortUrl: result.shortUrl });
         } catch (error) {
-          await markShortenerTest(pool, id, 'failed', error.message, ownerScope).catch(() => {});
+          await markShortenerTest(pool, id, 'failed', error.message).catch(() => {});
           return respond(res, 400, { error: `Shortener test failed: ${error.message}` });
         }
       }
@@ -119,8 +125,8 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
             const urls = normalizeShortenerUrls(nextBase, nextEndpointRaw);
             const nextKey = body.apiKey && String(body.apiKey).trim()
               ? String(body.apiKey).trim()
-              : decryptShortenerApiKey(existing, config);
-            if (nextKey.length < 4) {
+              : decryptShortenerApiKey(existing, config.tokenEncryptionKey);
+            if (!nextKey || nextKey.length < 4) {
               return respond(res, 400, { error: 'API key must be at least 4 characters.' });
             }
             row = await updateShortenerCredentials(
@@ -153,8 +159,13 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
         }
         if (method === 'DELETE') {
           const removed = await removeShortenerProvider(pool, id, ownerScope);
-          if (!removed) return respond(res, 404, { error: 'Shortener provider not found.' });
-          return respond(res, 200, { ok: true });
+          if (!removed || (!removed.removed && !removed.disabled && removed.reason === 'not_found')) {
+            return respond(res, 404, { error: 'Shortener provider not found.' });
+          }
+          if (!removed.removed && !removed.disabled) {
+            return respond(res, 409, { error: 'Cannot remove provider with active pending sessions.' });
+          }
+          return respond(res, 200, { ok: true, ...removed });
         }
       }
   return false;

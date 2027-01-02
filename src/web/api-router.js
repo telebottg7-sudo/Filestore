@@ -59,6 +59,8 @@ import { parseStorageIdentifier } from '../storage/identifier.js';
 import {
   validateStorageChannel,
   validateForceSubChannel,
+  generateForceSubInviteLink,
+  normalizeForceSubMode,
 } from '../bot/telegram-utils.js';
 import {
   listStorageChannels,
@@ -76,6 +78,8 @@ import {
   setForceSubEnabled,
   removeForceSubChannel,
   setForceSubGlobal,
+  getForceSubChannelByChatId,
+  updateForceSubChannelMode,
 } from '../access/force-sub-repository.js';
 import {
   listPremiumPlans,
@@ -87,6 +91,7 @@ import {
   grantPremiumMembership,
   revokePremiumMembership,
 } from '../premium/repository.js';
+import { buildWithdrawalUpiUri, generateWithdrawalQrDataUrl } from '../wallet/upi-qr.js';
 import { handleBroadcastRoutes } from './routes/broadcast-routes.js';
 import { handleWalletRoutes } from './routes/wallet-routes.js';
 import { handleOwnerPaymentRoutes } from './routes/payment-routes.js';
@@ -111,6 +116,7 @@ import {
   setCreatorPayoutUpi,
   requestWithdrawal,
   listWithdrawalRequests,
+  getWithdrawalRequestById,
   approveWithdrawalPaid,
   rejectWithdrawalRefund,
   MIN_WITHDRAWAL_INR_MINOR,
@@ -366,13 +372,13 @@ export async function handlePanelApiRequest(req, res, state, logger) {
     if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
 
     // Channel API routes are handled by the dedicated module.
-    if (await handleChannelRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, sendJson, readJsonBody, parseStorageIdentifier, validateStorageChannel, validateForceSubChannel, listStorageChannels, getStorageChannelForOwner, saveStorageChannel, updateStorageTest, setStorageEnabled, setPrimaryStorageChannel, removeStorageChannel, listForceSubChannels, getForceSubGlobal, saveForceSubChannel, setForceSubEnabled, removeForceSubChannel, setForceSubGlobal, cacheDeletePrefix })) return;
+    if (await handleChannelRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, sendJson, readJsonBody, parseStorageIdentifier, validateStorageChannel, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, getForceSubChannelByChatId, updateForceSubChannelMode, listStorageChannels, getStorageChannelForOwner, saveStorageChannel, updateStorageTest, setStorageEnabled, setPrimaryStorageChannel, removeStorageChannel, listForceSubChannels, getForceSubGlobal, saveForceSubChannel, setForceSubEnabled, removeForceSubChannel, setForceSubGlobal, cacheDeletePrefix })) return;
 
 // Premium plan endpoints are handled by the dedicated route module.
     if (await handlePlanRoutes({ req, res, method, pathname, auth, pool, parsedUrl, sendJson, readJsonBody, listPremiumPlans, getShareableBotUsername, loadStarsConfig, getPlatformFeeSettings, getTelegramStarsPrice, parseCurrencyCode, parseMinorAmount, upsertPremiumPlan, setTelegramStarsPrice, getPremiumPlanById, editPremiumPlan, setPremiumPlanEnabled, removePremiumPlan })) return;
 
 // Creator wallet endpoints are handled by their dedicated route module.
-    if (await handleWalletRoutes({ req, res, method, pathname, auth, pool, state, sendJson, readJsonBody, getCreatorWalletSummary, getUserReferralSummary, getPlatformFeeSettings, MIN_WITHDRAWAL_INR_MINOR, setCreatorPayoutUpi, parseMinorAmount, requestWithdrawal, notifyAdminsWithdrawalRequest, adminIds, logger })) return;
+    if (await handleWalletRoutes({ req, res, method, pathname, auth, pool, state, sendJson, readJsonBody, getCreatorWalletSummary, getUserReferralSummary, getPlatformFeeSettings, MIN_WITHDRAWAL_INR_MINOR, setCreatorPayoutUpi, parseMinorAmount, requestWithdrawal, getWithdrawalRequestById, generateWithdrawalQrDataUrl, notifyAdminsWithdrawalRequest, adminIds, logger })) return;
 
     // Delivery-bot API routes are handled by the dedicated module.
     if (await handleDeliveryBotRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, config, sendJson, readJsonBody, MAX_START_IMAGE_BODY_BYTES, parsePositiveInt, serializeOwnerBotRow, listStorageChannels, getShareableBotUsername, getCreatorBotSlotQuota, getCreatorWalletSummary, loadFamPayConfig, loadStarsConfig, unlockSlotWithWallet, getBotSlotSettings, createFamPayCheckout, generateUpiQrDataUrl, verifyFamPaySession, getDeliveryBotStartConfig, saveDeliveryBotStartConfig, serializeStartConfig })) return;
@@ -401,12 +407,12 @@ export async function handlePanelApiRequest(req, res, state, logger) {
       if (await handleOwnerDashboardRoutes({ req, res, method, pathname, auth, pool, parsedUrl, sendJson, readJsonBody, getOwnerLinkAnalytics, getAdminDashboardStats, getOperationalHealth, getPaymentReconciliationStats, getPaymentAnalytics, getRecentDeliveryJobs, getAutoDeleteMinutes, listFailedScheduledDeletions, listPaymentMethods, normalizeOwnerStats, setAutoDeleteMinutes, retryFailedDeliveryJob })) return;
 
       // Owner withdrawal administration is handled by the dedicated module.
-      if (await handleOwnerWithdrawalRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody, listWithdrawalRequests, approveWithdrawalPaid, rejectWithdrawalRefund, notifyWithdrawalOutcome, logger })) return;
+      if (await handleOwnerWithdrawalRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody, listWithdrawalRequests, getWithdrawalRequestById, approveWithdrawalPaid, rejectWithdrawalRefund, notifyWithdrawalOutcome, buildWithdrawalUpiUri, generateWithdrawalQrDataUrl, logger })) return;
 
       if (await handleOwnerPaymentRoutes({ req, res, method, pathname, auth, pool, config, state, parsedUrl, sendJson, readJsonBody, searchPaymentTransactions, listPaymentTransactions, listPaymentMethods, applyVerifiedPayment, adminIds, disablePaymentMethod, enableFamPay, enableTelegramStars, loadFamPayConfig,saveFamPayConfig,testFamPayImapConnection,loadStarsConfig,testTelegramStars,verifyFamPaySession,listExpiredPaymentSessions,listPaymentRecoveryFailures,getPaymentTransactionDetail,getPaymentAnalytics })) return;
 
       // Owner premium membership routes are handled by the dedicated module.
-      if (await handleOwnerPremiumRoutes({ res, method, pathname, auth, pool, sendJson, readJsonBody, parseTelegramUserId, parsePositiveInt, grantPremiumMembership, revokePremiumMembership })) return;
+      if (await handleOwnerPremiumRoutes({ req, method, pathname, auth, pool, sendJson, readJsonBody, parseTelegramUserId, parsePositiveInt, grantPremiumMembership, revokePremiumMembership })) return;
     }
 
     return sendJson(res, 404, { error: 'API route not found.' });

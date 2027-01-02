@@ -7,7 +7,8 @@ import { randomBytes } from 'node:crypto';
 import { encryptArchive,decryptArchive,signManifest,validateManifest,sha256 } from '../src/database/backup-crypto.js';
 import { selectDatabase,loadBackupConfig } from '../src/database/backup-config.js';
 import { createBackupService } from '../src/database/backup-service.js';
-import { pgToolEnvironment,requireRestoredStandby } from '../src/database/backup-postgres.js';
+import { pgToolEnvironment,requireRestoredStandby,dumpPostgres } from '../src/database/backup-postgres.js';
+import { detectBackupFormat,dumpPostgresWithNode,restorePostgresWithNode,quoteIdent,NODE_BACKUP_MAGIC,PG_DUMP_MAGIC } from '../src/database/backup-node.js';
 import { loadConfig } from '../src/config/env.js';
 
 const primary='postgresql://test:secret@ep-sample-pooler.example.org/neondb?sslmode=require&channel_binding=require';
@@ -108,3 +109,108 @@ test('failed backup exposes only safe stage diagnostics and status',async()=>{
     assert.equal(status.busy,false);assert.equal(status.backups,0);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('dumpPostgres falls back to built-in Node snapshot only when pg_dump is missing (ENOENT)',async()=>{
+  let nodeCalled=0;
+  const enoent=new Error('pg_dump unavailable; install a compatible PostgreSQL client.');
+  enoent.code='ENOENT';
+  const result=await dumpPostgres(primary,'/tmp/unused.dump',{
+    runPgTool:async()=>{throw enoent;},
+    dumpPostgresWithNode:async()=>{nodeCalled++;return {mode:'node-pg',tables:4,rows:10};},
+  });
+  assert.equal(nodeCalled,1);
+  assert.equal(result.mode,'node-pg');
+
+  nodeCalled=0;
+  await assert.rejects(dumpPostgres(primary,'/tmp/unused.dump',{
+    runPgTool:async()=>{throw new Error('pg_dump failed (exit 1). Check the database, client version, connection and credentials.');},
+    dumpPostgresWithNode:async()=>{nodeCalled++;return {mode:'node-pg'};},
+  }),/pg_dump failed \(exit 1\)/);
+  assert.equal(nodeCalled,0);
+});
+
+test('built-in Node snapshot dump/restore round-trips schema, sequences, raw text rows, constraints, indexes, and rolls back on error',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'fs-node-backup-'));
+  try{
+    const dumpFile=join(dir,'snapshot.dump');
+    const pgFile=join(dir,'custom.dump');
+    await writeFile(pgFile,Buffer.concat([PG_DUMP_MAGIC,Buffer.from('data')]));
+    assert.equal(await detectBackupFormat(pgFile),'pg_dump');
+
+    assert.equal(quoteIdent('weird"name'),'"weird""name"');
+    assert.throws(()=>quoteIdent('bad\0name'),/Invalid PostgreSQL identifier/);
+
+    let fetched=false;
+    const dumpClient={
+      query:async(input)=>{
+        const sql=typeof input==='string'?input:input.text;
+        if(sql.startsWith('BEGIN')||sql.startsWith('SET LOCAL')||sql==='COMMIT'||sql==='ROLLBACK'||sql.startsWith('DECLARE ')||sql.startsWith('CLOSE '))return {rows:[]};
+        if(sql==='SHOW server_version')return {rows:[{server_version:'16.4'}]};
+        if(sql.includes('AS unsupported'))return {rows:[{unsupported:false}]};
+        if(sql.includes('FROM pg_sequences'))return {rows:[
+          {schemaname:'public',sequencename:'users_id_seq',data_type:'bigint',start_value:'1',min_value:'1',max_value:'9223372036854775807',increment_by:'1',cycle:false,cache_size:'1',owner_schema:'public',owner_table:'users',owner_column:'id'},
+        ]};
+        if(sql.includes('last_value::text AS last_value'))return {rows:[{last_value:'7',is_called:true}]};
+        if(sql.includes("c.relkind = 'r'"))return {rows:[
+          {schema:'public',name:'users',oid:101},
+          {schema:'public',name:'orders',oid:102},
+          {schema:'public',name:'filestore_recovery_marker',oid:999},
+        ]};
+        if(sql.includes('FROM pg_attribute'))return {rows:[
+          {name:'id',type:'bigint',not_null:true,default_expr:"nextval('public.users_id_seq'::regclass)",identity:'',generated:''},
+          {name:'meta',type:'jsonb',not_null:false,default_expr:null,identity:'',generated:''},
+          {name:'blob',type:'bytea',not_null:false,default_expr:null,identity:'',generated:''},
+        ]};
+        if(sql.startsWith('FETCH ')){
+          if(fetched)return {rows:[]};
+          fetched=true;
+          return {rows:[['7','{"ok":true}','\\x89504e47']]};
+        }
+        if(sql.includes('FROM pg_constraint'))return {rows:[
+          {schema:'public',table_name:'orders',name:'orders_user_fk',contype:'f',def:'FOREIGN KEY (user_id) REFERENCES public.users(id)'},
+          {schema:'public',table_name:'users',name:'users_pkey',contype:'p',def:'PRIMARY KEY (id)'},
+        ]};
+        if(sql.includes('FROM pg_index'))return {rows:[
+          {schema:'public',table_name:'users',index_name:'users_meta_idx',def:'CREATE INDEX users_meta_idx ON public.users USING btree (meta)'},
+        ]};
+        return {rows:[]};
+      },
+    };
+    const meta=await dumpPostgresWithNode(primary,dumpFile,{client:dumpClient});
+    assert.equal(meta.mode,'node-pg');
+    assert.equal(meta.tables,2);
+    assert.equal(meta.rows,1);
+    assert.equal(await detectBackupFormat(dumpFile),'node-pg');
+    const raw=await readFile(dumpFile);
+    assert.deepEqual(raw.subarray(0,NODE_BACKUP_MAGIC.length),NODE_BACKUP_MAGIC);
+
+    const executed=[];
+    const restoreClient={
+      query:async(sql,params)=>{executed.push({sql:String(sql),params});return {rows:[]};},
+    };
+    await restorePostgresWithNode(restoreClient,dumpFile);
+    assert.equal(executed[0].sql,'BEGIN');
+    assert.equal(executed.at(-1).sql,'COMMIT');
+    assert.ok(!executed.some(e=>e.sql.includes('CREATE SCHEMA')));
+    assert.ok(executed.some(e=>e.sql.includes('CREATE SEQUENCE "public"."users_id_seq"')));
+    assert.ok(!executed.some(e=>e.sql.includes('filestore_recovery_marker')));
+    const insertIdx=executed.findIndex(e=>e.sql.includes('INSERT INTO "public"."users"'));
+    assert.ok(insertIdx>0);
+    assert.deepEqual(executed[insertIdx].params,['7','{"ok":true}','\\x89504e47']);
+    const pkIdx=executed.findIndex(e=>e.sql.includes('ADD CONSTRAINT "users_pkey"'));
+    const fkIdx=executed.findIndex(e=>e.sql.includes('ADD CONSTRAINT "orders_user_fk"'));
+    const idxPos=executed.findIndex(e=>e.sql.includes('CREATE INDEX users_meta_idx'));
+    assert.ok(pkIdx>insertIdx && fkIdx>pkIdx && idxPos>fkIdx);
+    const setval=executed.find(e=>e.sql.includes('SELECT setval'));
+    assert.deepEqual(setval.params,['"public"."users_id_seq"','7',true]);
+
+    // Verify rollback when restore hits a database error
+    const rollbackLog=[];
+    const failingClient={
+      query:async(sql)=>{rollbackLog.push(String(sql));if(String(sql).startsWith('CREATE TABLE'))throw new Error('boom');return {rows:[]};},
+    };
+    await assert.rejects(restorePostgresWithNode(failingClient,dumpFile),/Standby restore failed while applying/);
+    assert.ok(rollbackLog.includes('ROLLBACK'));
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+

@@ -1,5 +1,5 @@
 // Creator wallet API endpoints extracted from the panel router.
-export async function handleWalletRoutes({ req, res, method, pathname, auth, pool, state, sendJson, readJsonBody, getCreatorWalletSummary, getUserReferralSummary, getPlatformFeeSettings, MIN_WITHDRAWAL_INR_MINOR, setCreatorPayoutUpi, parseMinorAmount, requestWithdrawal, notifyAdminsWithdrawalRequest, adminIds, logger }) {
+export async function handleWalletRoutes({ req, res, method, pathname, auth, pool, state, sendJson, readJsonBody, getCreatorWalletSummary, getUserReferralSummary, getPlatformFeeSettings, MIN_WITHDRAWAL_INR_MINOR, setCreatorPayoutUpi, parseMinorAmount, requestWithdrawal, getWithdrawalRequestById, generateWithdrawalQrDataUrl, notifyAdminsWithdrawalRequest, adminIds, logger }) {
   const respond = (...args) => { sendJson(...args); return true; };
       if (method === 'GET' && pathname === '/api/panel/wallet') {
         const [summary, referral, platformFees] = await Promise.all([
@@ -16,6 +16,7 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
             totalEarnedMinor: Number(inr.total_earned_minor ?? 0),
             totalWithdrawnMinor: Number(inr.total_withdrawn_minor ?? 0),
             upiId: summary.settings?.payout_upi_id ?? null,
+            xtrAvailableMinor:Number(stars.available_minor??0),xtrLockedMinor:Number(stars.locked_minor??0),xtrTotalEarnedMinor:Number(stars.total_earned_minor??0),
           },
           starsWallet:{availableMinor:Number(stars.available_minor??0),lockedMinor:Number(stars.locked_minor??0),totalEarnedMinor:Number(stars.total_earned_minor??0)},
           minWithdrawalMinor: MIN_WITHDRAWAL_INR_MINOR,
@@ -49,6 +50,14 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
         return respond(res, 200, { ok: true, upiId: saved.payout_upi_id });
       }
   
+      const qrMatch=pathname.match(/^\/api\/panel\/wallet\/withdrawals\/(\d+)\/qr$/);
+      if(method==='GET' && qrMatch) {
+        const row=await getWithdrawalRequestById(pool,Number(qrMatch[1]));
+        if(!row || String(row.user_telegram_id)!==String(auth.userId)) return respond(res,404,{error:'Withdrawal request not found.'});
+        if(row.status!=='pending')return respond(res,409,{error:'Withdrawal is no longer pending.'});
+        const qr=await generateWithdrawalQrDataUrl(row,{firstName:auth.firstName,username:auth.username});
+        return respond(res,200,{ok:true,withdrawalId:row.id,...qr});
+      }
       if (method === 'POST' && pathname === '/api/panel/wallet/withdraw') {
         const body = await readJsonBody(req);
         const amountMinor = body.amount !== undefined && String(body.amount).trim() !== ''
@@ -68,8 +77,9 @@ export async function handleWalletRoutes({ req, res, method, pathname, auth, poo
             logger,
           ).catch(() => {});
         }
+        const qr=await generateWithdrawalQrDataUrl(result.withdrawal,{firstName:auth.firstName,username:auth.username}).catch(()=>({upiUri:null,qrDataUrl:null}));
         return respond(res, 201, {
-          ok: true,
+          ok: true,...qr,
           withdrawal: result.withdrawal,
           availableAfterMinor: result.availableAfterMinor,
           lockedAfterMinor: result.lockedAfterMinor,

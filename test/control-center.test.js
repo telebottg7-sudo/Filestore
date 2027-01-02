@@ -1,3 +1,4 @@
+import { OWNER_MENU_CATEGORIES } from '../src/bot/control-center.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerControlCenter, buildMainMenuKeyboard } from '../src/bot/control-center.js';
@@ -98,8 +99,8 @@ function createMockPool() {
 
 test('main menu inline keyboard has organized sections within 64-byte callback_data limit', () => {
   const keyboard = buildMainMenuKeyboard();
-  assert.ok(keyboard.inline_keyboard.length >= 7);
-  const allButtons = keyboard.inline_keyboard.flat();
+  assert.ok(keyboard.inline_keyboard.flat().length >= 6);
+  const allButtons = [...keyboard.inline_keyboard.flat(), ...Object.values(OWNER_MENU_CATEGORIES).flatMap(c => c.rows.flat())];
   assert.ok(allButtons.length >= 14);
   const removed = new Set(['cc:links:0', 'cc:paid', 'cc:batch']);
   for (const btn of allButtons) {
@@ -120,9 +121,11 @@ test('start and menu commands render FileStore Control Center with inline button
   });
   assert.match(reply.text, /FileStore Control Center/);
   assert.match(reply.text, /Files:<\/b> 34 indexed · 6 unlinked/);
-  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:files:0'));
-  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:storage'));
-  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:bots'));
+  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:cat:links'));
+  assert.ok(OWNER_MENU_CATEGORIES.links.rows.flat().some(b => b.callback_data === 'cc:files:0'));
+  assert.ok(reply.options.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'cc:cat:infra'));
+  assert.ok(OWNER_MENU_CATEGORIES.infra.rows.flat().some(b => b.callback_data === 'cc:storage'));
+  assert.ok(OWNER_MENU_CATEGORIES.infra.rows.flat().some(b => b.callback_data === 'cc:bots'));
 });
 
 test('inline panel callbacks navigate cleanly and guided search prompt executes text search', async () => {
@@ -473,7 +476,13 @@ test('Control Center shortener UI supports adding multiple shorteners with base_
   });
   assert.equal(providers[0].checkpoint_minutes, 360);
 
-  // Enable global checkpoints now that shorteners exist
+  // New shorteners are disabled until explicitly enabled.
+  assert.ok(providers.every(p => !p.is_enabled && p.verification_mode === 'unverified'));
+  for (const id of [1,2]) {
+    const enable = findAction(bot, `cc:short_en:${id}`);
+    await enable.handler({from:{id:1},match:enable.match,answerCbQuery:async()=>{},editMessageText:async(text,options)=>{edited={text,options};}});
+  }
+  // Enable global checkpoints now that shorteners are enabled
   const chkOn = findAction(bot, 'cc:chk_g:1');
   await chkOn.handler({
     from: { id: 1 },
