@@ -1,3 +1,4 @@
+import { getAutoDeleteMinutes } from './auto-delete-repository.js';
 import { signalRuntime } from '../database/eco.js';
 import { wakeDeliveryWorkers } from './wake.js';
 
@@ -114,7 +115,7 @@ export async function getDeliverySource(pool, fileId) {
   return result.rows[0] ?? null;
 }
 
-export async function finishDelivery(pool, claim, deliveredMessageId, workerIdentity) {
+export async function finishDelivery(pool, claim, deliveredMessageId, workerIdentity, deliveryBotId = null) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -126,8 +127,7 @@ export async function finishDelivery(pool, claim, deliveredMessageId, workerIden
     if (!ownership.rowCount) throw new Error('Delivery lease lost; refusing to finalize');
     await client.query("UPDATE delivery_attempts SET status = 'delivered', telegram_message_id = $2, finished_at = NOW() WHERE id = $1", [claim.attemptId, deliveredMessageId]);
     await client.query("UPDATE delivery_items SET status = 'delivered', delivered_to = $2, telegram_message_id = $3, delivered_at = NOW(), updated_at = NOW() WHERE id = $1", [claim.itemId, claim.requesterTelegramId, deliveredMessageId]);
-    const setting = await client.query("SELECT setting_value FROM delivery_settings WHERE setting_key = 'auto_delete_minutes'");
-    const autoDeleteMinutes = Number(setting.rows[0]?.setting_value ?? 0);
+    const autoDeleteMinutes = await getAutoDeleteMinutes(client, deliveryBotId);
     if (Number.isInteger(autoDeleteMinutes) && autoDeleteMinutes > 0 && autoDeleteMinutes <= 10080) {
       await client.query(
         "INSERT INTO scheduled_message_deletions (delivery_bot_identity, chat_id, message_id, delete_at) VALUES ($1, $2, $3, NOW() + ($4 * INTERVAL '1 minute')) ON CONFLICT (delivery_bot_identity, chat_id, message_id) DO NOTHING",

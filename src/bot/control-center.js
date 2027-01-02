@@ -47,7 +47,7 @@ import {
   getDeliveryBotDetailsForOwner,
   updateDeliveryBotForOwner,
 } from '../web/owner-bots-repository.js';
-import { getAutoDeleteMinutes, setAutoDeleteMinutes, listFailedScheduledDeletions } from '../delivery/auto-delete-repository.js';
+import { getAutoDeleteMinutes, setAutoDeleteMinutes, listFailedScheduledDeletions, getCreatorBotAutoDeleteConfig, setCreatorBotAutoDeleteMinutes, MAX_CREATOR_AUTO_DELETE_MINUTES } from '../delivery/auto-delete-repository.js';
 import {
   listForceSubChannels,
   getForceSubGlobal,
@@ -426,6 +426,10 @@ const PROMPT_CONFIGS = {
   delivery_bot_add: {
     back: 'cc:bots',
     prompt: '🤖 Send the @BotFather token for the Delivery Bot.\n🔒 Your message will be deleted immediately for security.',
+  },
+  creator_bot_autodel: {
+    back: 'cc:bots',
+    prompt: 'Enter a delay in whole minutes (1–2820), or 0 to disable auto-delete:',
   },
   bot_replace: {
     back: 'cc:bots',
@@ -1576,6 +1580,7 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
         { text: '🔄 Change Bot Token', callback_data: `cc:bot_replace:${botRow.id}` },
       ],
     ];
+    if (getOwnerScope(ctx) !== null) rows.push([{text:'⏱ Auto-Delete',callback_data:`cc:bot_timer:${botRow.id}`}]);
     if (botRow.role !== 'primary') {
       rows.push([{ text: '⭐ Set Primary', callback_data: `cc:bot_pri:${botRow.id}` }]);
     }
@@ -2567,6 +2572,62 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
     return renderView(ctx, '📥 Pending Batch Requests\n━━━━━━━━━━━━━━━━━━\n\n' + lines.join('\n\n'), { inline_keyboard: keyboard }, edit);
   }
 
+  async function showCreatorBotTimer(ctx, botId, edit = true, supplied = null) {
+    const ownerId = getOwnerScope(ctx);
+    if (ownerId === null) return denyAdminOnly(ctx);
+    const timer = supplied ?? await getCreatorBotAutoDeleteConfig(pool, botId, ownerId);
+    if (!timer) return safeAnswer(ctx, 'Delivery bot not found.', true);
+    const status = timer.effectiveMinutes ? timer.effectiveMinutes + ' minutes' : 'OFF';
+    const preset = (label, minutes) => ({text: (timer.minutes === minutes ? '✓ ' : '') + label, callback_data: `cc:bot_timer_set:${botId}:${minutes}`});
+    return renderView(ctx, [
+      '⏱ Auto-Delete · @' + timer.username,
+      '━━━━━━━━━━━━━━━━━━',
+      '',
+      'Status: ' + status,
+      'Policy: ' + (timer.inherited ? 'Platform default' : 'Custom timer'),
+      '',
+      'Only new media deliveries from this bot use this timer. Already scheduled deletions are unchanged.',
+    ].join('\n'), {inline_keyboard:[
+      [preset('5 min',5),preset('15 min',15),preset('30 min',30)],
+      [preset('1 hour',60),preset('6 hours',360),preset('24 hours',1440)],
+      [{text:'✏ Custom minutes',callback_data:`cc:bot_timer_custom:${botId}`},preset('⛔ OFF',0)],
+      [{text:'↻ Use platform default',callback_data:`cc:bot_timer_set:${botId}:inherit`}],
+      [{text:'← Bot Details',callback_data:`cc:bot:${botId}`}],
+    ]}, edit);
+  }
+
+  bot.action(/^cc:bot_timer:(\d+)$/, async ctx => {
+    await safeAnswer(ctx);
+    return showCreatorBotTimer(ctx,Number(ctx.match[1]));
+  });
+  bot.action(/^cc:bot_timer_set:(\d+):(\d+|inherit)$/, async ctx => {
+    const ownerId = getOwnerScope(ctx);
+    if (ownerId === null) return denyAdminOnly(ctx);
+    const botId = Number(ctx.match[1]);
+    const minutes = ctx.match[2] === 'inherit' ? null : Number(ctx.match[2]);
+    if (minutes !== null && (!Number.isSafeInteger(minutes) || minutes > MAX_CREATOR_AUTO_DELETE_MINUTES)) return safeAnswer(ctx,'Maximum 2820 minutes.',true);
+    const timer = await setCreatorBotAutoDeleteMinutes(pool,botId,ownerId,minutes);
+    if (!timer) return safeAnswer(ctx,'Delivery bot not found.',true);
+    clearPrompt(ctx.from.id);
+    await safeAnswer(ctx,'Auto-delete setting saved.');
+    return showCreatorBotTimer(ctx,botId,true,timer);
+  });
+  bot.action(/^cc:bot_timer_custom:(\d+)$/, async ctx => {
+    const ownerId = getOwnerScope(ctx);
+    if (ownerId === null) return denyAdminOnly(ctx);
+    const botId = Number(ctx.match[1]);
+    const timer = await getCreatorBotAutoDeleteConfig(pool,botId,ownerId);
+    if (!timer) return safeAnswer(ctx,'Delivery bot not found.',true);
+    clearPrompt(ctx.from.id);
+    clearShortenerDraft(ctx.from.id);
+    walletUi.clearSession(ctx.from.id);
+    paidLinksUi.clearSession(ctx.from.id);
+    shareLinksUi.clearSession(ctx.from.id);
+    const cfg = setPrompt(ctx.from.id,'creator_bot_autodel',{back:`cc:bot_timer:${botId}`,meta:{botId}});
+    await safeAnswer(ctx);
+    return renderView(ctx,cfg.prompt,{inline_keyboard:[[{text:'← Cancel',callback_data:'cc:cancel_prompt'}]]},true);
+  });
+
   async function showAutoDelete(ctx, edit = false) {
     const minutes = await getAutoDeleteMinutes(pool);
     const text = [
@@ -3403,6 +3464,14 @@ export function registerControlCenter(bot, config, logger, pool, options = {}) {
               },
             },
           );
+        }
+        case 'creator_bot_autodel': {
+          if (ownerId === null || !/^\d+$/.test(text)) throw new Error('Enter a whole number from 0 to 2820.');
+          const botId = Number(active.meta?.botId);
+          const minutes = Number(text);
+          const timer = await setCreatorBotAutoDeleteMinutes(pool,botId,ownerId,minutes);
+          if (!timer) throw new Error('Delivery bot not found.');
+          return showCreatorBotTimer(ctx,botId,false,timer);
         }
         case 'auto_delete': {
           if (!/^\d+$/.test(text)) throw new Error('Enter a non-negative integer (0 to disable, or 1–10080 minutes).');
