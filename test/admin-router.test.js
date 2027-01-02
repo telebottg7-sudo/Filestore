@@ -85,10 +85,16 @@ test('isPlatformOwner fails closed when adminIds is missing or empty', () => {
   assert.equal(isPlatformOwner({ from: { id: 1 } }, [1]), true);
 });
 
-test('Main Bot Telegram menu exposes only /start, /me, /guide, and /help', () => {
+test('Main Bot Telegram menu exposes public link creation and navigation commands', () => {
   assert.deepEqual(
     MAIN_BOT_MENU_COMMANDS.map((c) => c.command),
-    ['start', 'me', 'guide', 'help'],
+    ['start', 'link', 'batch', 'plink', 'links', 'done', 'cancel', 'me', 'guide', 'help'],
+  );
+  for (const { command, description } of MAIN_BOT_MENU_COMMANDS) {
+    assert.match(command, /^[a-z0-9_]{1,32}$/);
+    assert.ok(description.length >= 1 && description.length <= 256);
+  }
+  assert.ok(!MAIN_BOT_MENU_COMMANDS.some((c) => c.command === 'admin')
   );
 });
 
