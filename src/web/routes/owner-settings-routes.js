@@ -33,7 +33,7 @@ export async function handleOwnerSettingsRoutes({ req, res, method, pathname, au
           const rewardMinor = body.rewardMinor !== undefined && body.rewardMinor !== null && body.rewardMinor !== ''
             ? Number(body.rewardMinor)
             : parseMinorAmount(body.reward ?? body.price, { allowZero: true });
-          const settings = await setReferralSettings(pool, { enabled, rewardMinor }, auth.userId);
+          const settings = await setReferralSettings(pool, { enabled, rewardMinor, referralsPerReward: body.referralsPerReward }, auth.userId);
           return respond(res, 200, { ok: true, settings });
         }
   

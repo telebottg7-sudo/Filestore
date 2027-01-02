@@ -1670,7 +1670,7 @@ function renderWallet() {
             <div class="surface-title">Refer &amp; Earn</div>
             <div class="surface-meta">
               <span class="${ref.settings?.enabled ? 'status-ok' : 'status-muted'}">${ref.settings?.enabled ? 'Active' : 'Paused'}</span>
-              · ${esc(formatInrHero(ref.settings?.rewardMinor || 0))} / referral
+              · ${esc(formatInrHero(ref.settings?.rewardMinor || 0))} / ${Number(ref.settings?.referralsPerReward || 1)} successful referral(s)
             </div>
           </div>
           ${refShareUrl ? `<button type="button" class="btn btn-sm btn-primary" data-copy-url="${esc(refShareUrl)}">Copy Link</button>` : ''}
@@ -1678,6 +1678,7 @@ function renderWallet() {
         <div class="surface-body">
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">Referrals</span><span class="kv-val mono">${Number(ref.totalReferrals || 0).toLocaleString()}</span></div>
+            <div class="kv-row"><span class="kv-key">Next reward progress</span><span class="kv-val mono">${Number(ref.milestoneProgress || 0)} / ${Number(ref.settings?.referralsPerReward || 1)}</span></div>
             <div class="kv-row"><span class="kv-key">Referral Earnings</span><span class="kv-val mono">${esc(formatInrHero(ref.totalEarnedMinor || 0))}</span></div>
             <div class="kv-row"><span class="kv-key">Unique Token</span><span class="kv-val mono">${esc(ref.token || '—')}</span></div>
             ${refShareUrl ? `<div class="kv-row"><span class="kv-key">Invite Link</span><span class="kv-val mono">${esc(refShareUrl)}</span></div>` : ''}
@@ -2751,7 +2752,7 @@ function renderOwnerReferrals() {
 
     <div class="kpi-grid">
       <div class="kpi-cell">
-        <div class="kpi-label">Reward / Referral</div>
+        <div class="kpi-label">Reward / ${Number(settings.referralsPerReward || 1)} successful referrals</div>
         <div class="kpi-value">${esc(formatInrHero(settings.rewardMinor || 0))}</div>
         <div class="kpi-sub"><span class="${settings.enabled ? 'status-ok' : 'status-muted'}">${settings.enabled ? 'Active' : 'Paused'}</span></div>
       </div>
@@ -2783,8 +2784,13 @@ function renderOwnerReferrals() {
             </select>
           </div>
           <div class="field">
-            <label class="field-label">Reward per Referral (INR)</label>
+            <label class="field-label">Reward per milestone (INR)</label>
             <input class="input mono" name="reward" type="number" min="0" max="100000" step="0.01" value="${(Number(settings.rewardMinor ?? 100) / 100).toFixed(2)}" required />
+          </div>
+          <div class="field">
+            <label class="field-label">Successful referrals per reward</label>
+            <input class="input mono" name="referralsPerReward" type="number" min="1" max="10000" step="1" value="${Number(settings.referralsPerReward || 1)}" required />
+            <div class="cell-sub">Changing the required count starts a new milestone cycle. Previously credited rewards are kept.</div>
           </div>
           <div class="field" style="display:flex;align-items:flex-end;">
             <button type="submit" class="btn btn-primary">Save Settings</button>
@@ -2828,7 +2834,7 @@ function renderOwnerReferrals() {
                       <div class="cell-sub mono">${esc(r.referredId)}</div>
                     </td>
                     <td data-label="Token" class="mono">${esc(r.token)}</td>
-                    <td data-label="Reward" class="col-right mono status-ok">+${esc(formatMoney(r.rewardMinor, r.currency))}</td>
+                    <td data-label="Reward" class="col-right mono ${Number(r.rewardMinor)>0?'status-ok':'status-muted'}">${Number(r.rewardMinor)>0?'+'+esc(formatMoney(r.rewardMinor,r.currency)):'Counted'}</td>
                     <td data-label="Date" class="num">${esc(formatDateTime(r.createdAt))}</td>
                   </tr>
                 `;
@@ -4515,6 +4521,7 @@ function bindWorkspaceEvents() {
         body: {
           enabled: vals.enabled === 'true',
           reward: vals.reward,
+          referralsPerReward: Number(vals.referralsPerReward),
         },
       });
       toast('Referral settings saved.');

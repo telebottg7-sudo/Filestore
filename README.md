@@ -306,3 +306,7 @@ Owner Finance → Payment Center supports secure FamPay configuration (including
 ### Creator delivery bot auto-delete
 
 Creators can select their bot in Main Bot → Bot Setup → My Delivery Bot → Auto-Delete, or use the Auto-Delete button under the web dashboard's delivery-bot settings. Each registered creator bot has an independent timer: 0 means OFF, 1–2820 minutes is a custom delay, and the platform-default option inherits the global timer. Existing and newly registered bots inherit the platform default until customized. Changes apply only to future deliveries; prior scheduled deletions are retained. Platform bots use the global timer.
+
+### Referral reward milestones
+
+Platform owners configure the reward amount and required successful referrals using `/referral_settings` (Payments & Wallet → Referral Rewards) or the web Referrals page. For example, ₹1 per 10 referrals pays ₹1 on every tenth qualifying new user. Progress is per referrer; each invited Telegram user counts once. Changing the required count starts a new milestone cycle; changing only the amount or pausing preserves progress. Existing wallet credits and historical referrals are not recalculated.

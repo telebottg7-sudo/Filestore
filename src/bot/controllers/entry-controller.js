@@ -31,6 +31,7 @@ export function registerEntryActions(bot, context) {
                 '━━━━━━━━━━━━━━━━━━',
                 `👤 <b>Invited User:</b> ${invitedLabel}`,
                 `💵 <b>Reward Credited:</b> <code>+${escapeHtml(rewardText)}</code>`,
+                ...(claim.referralsPerReward>1 ? [`🎯 <b>Milestone:</b> ${claim.referralsPerReward} successful referrals completed`] : []),
                 `💰 <b>New Wallet Balance:</b> <code>${escapeHtml(formatMoney(claim.balanceAfterMinor ?? 0, claim.currency || 'INR'))}</code>`,
               ].join('\n'),
               { parse_mode: 'HTML' },
