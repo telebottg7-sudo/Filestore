@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { selectDatabase } from '../database/backup-config.js';
 import { getMainBotToken, getOwnerIds, getHttpPort, getPublicAppUrl } from './env-names.js';
 import { normalizeSecret } from '../utils/validation.js';
+import { ROOT_OWNER_ID, mergeOwnerIds } from '../access/owner-repository.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -72,8 +73,22 @@ export function loadRuntimeConfig(source = process.env) {
   const runtimeSqlitePath = String(source.RUNTIME_SQLITE_PATH ?? './data/filestore-runtime.sqlite').trim();
   const appUrl = getPublicAppUrl(source);
   try {
-    const strict = loadConfig(source);
-    return Object.freeze({ ...strict, port, appUrl, ecoMode, ecoMaintenanceMinutes, runtimeSqlitePath, previewMode: false, missingEnv: Object.freeze([]) });
+    const ownerSource = getOwnerIds(source) || String(ROOT_OWNER_ID);
+    const strict = loadConfig({ ...source, ADMIN_IDS: ownerSource });
+    const rootOwnerIds = Object.freeze(mergeOwnerIds(strict.adminIds));
+    const liveAdminIds = [...rootOwnerIds];
+    return Object.freeze({
+      ...strict,
+      rootOwnerIds,
+      adminIds: liveAdminIds,
+      port,
+      appUrl,
+      ecoMode,
+      ecoMaintenanceMinutes,
+      runtimeSqlitePath,
+      previewMode: false,
+      missingEnv: Object.freeze([]),
+    });
   } catch {
     const mainBotToken = normalizeSecret(getMainBotToken(source));
     let selected = { databaseUrl:'', activeDatabase:'invalid' };
@@ -81,11 +96,12 @@ export function loadRuntimeConfig(source = process.env) {
     const missingEnv = [];
     if (!mainBotToken) missingEnv.push('MAIN_BOT_TOKEN');
     if (!selected.databaseUrl) missingEnv.push(selected.activeDatabase==='standby'?'STANDBY_DATABASE_URL':'DATABASE_URL');
-    if (!getOwnerIds(source)) missingEnv.push('ADMIN_IDS');
     const nodeEnv = ['development', 'test', 'production'].includes(source.NODE_ENV) ? source.NODE_ENV : 'development';
     const logLevel = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'].includes(source.LOG_LEVEL) ? source.LOG_LEVEL : 'info';
-    let adminIds = [];
-    try { adminIds = parseAdminIds(getOwnerIds(source)); } catch {}
+    let parsedEnvAdmins = [];
+    try { parsedEnvAdmins = parseAdminIds(getOwnerIds(source)); } catch {}
+    const rootOwnerIds = Object.freeze(mergeOwnerIds(parsedEnvAdmins));
+    const liveAdminIds = [...rootOwnerIds];
     return Object.freeze({
       nodeEnv,
       logLevel,
@@ -97,7 +113,8 @@ export function loadRuntimeConfig(source = process.env) {
       databaseUrl: selected.databaseUrl,
       activeDatabase: selected.activeDatabase,
       tokenEncryptionKey: normalizeSecret(source.TOKEN_ENCRYPTION_KEY),
-      adminIds: Object.freeze(adminIds),
+      rootOwnerIds,
+      adminIds: liveAdminIds,
       previewMode: true,
       missingEnv: Object.freeze(missingEnv),
     });

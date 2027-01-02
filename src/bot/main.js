@@ -22,6 +22,7 @@ import { registerPaidFileAdminCommands } from '../paid-files/admin-commands.js';
 import { registerPaidBatchAdminCommands } from '../paid-files/batch-admin-commands.js';
 import { registerAutoDeleteCommands } from '../delivery/auto-delete-admin-commands.js';
 import { registerDashboardCommands } from '../admin/dashboard-commands.js';
+import { registerOwnerManagementCommands } from './owner-commands.js';
 import { handleStarsPreCheckout, handleStarsSuccessfulPayment } from '../payments/telegram-stars.js';
 import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
 import { checkForceSubscription } from '../access/force-subscription.js';
@@ -239,6 +240,7 @@ export function createMainBot(config, logger, pool) {
   registerPaymentAdminCommands(adminRouter.adminBot, pool, config, logger);
   registerAutoDeleteCommands(adminRouter.adminBot, pool, logger);
   registerDashboardCommands(adminRouter.adminBot, pool, logger, config);
+  registerOwnerManagementCommands(adminRouter.adminBot, pool, config, logger);
 
   bot.on('chat_join_request', async (ctx) => {
     const req = ctx.chatJoinRequest;

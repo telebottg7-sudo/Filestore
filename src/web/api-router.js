@@ -66,6 +66,13 @@ import {
 } from '../access/shortener-repository.js';
 import { shortenUrlWithProvider } from '../access/checkpoint-engine.js';
 import { getRedirectProxyEnabled, setRedirectProxyEnabled } from '../access/access-manager.js';
+import {
+  ROOT_OWNER_ID,
+  listPlatformOwners,
+  addPlatformOwner,
+  updatePlatformOwnerLabel,
+  removePlatformOwner,
+} from '../access/owner-repository.js';
 import { parseStorageIdentifier } from '../storage/identifier.js';
 import {
   validateStorageChannel,
@@ -467,7 +474,7 @@ export async function handlePanelApiRequest(req, res, state, logger) {
       if (await handleDatabaseCenterRoutes({ req,res,method,pathname,state,sendJson,readJsonBody })) return;
 
       // Owner settings are routed through the dedicated settings module.
-      if (await handleOwnerSettingsRoutes({ req, res, method, pathname, auth, pool, sendJson, readJsonBody, getBotSlotSettings, setBotSlotSettings, listOwnerReferrals, setReferralSettings, getOwnerPlatformFeeSummary, setPlatformFeeSettings, parseMinorAmount })) return;
+      if (await handleOwnerSettingsRoutes({ req, res, method, pathname, auth, pool, config, sendJson, readJsonBody, getBotSlotSettings, setBotSlotSettings, listOwnerReferrals, setReferralSettings, getOwnerPlatformFeeSummary, setPlatformFeeSettings, parseMinorAmount, ROOT_OWNER_ID, listPlatformOwners, addPlatformOwner, updatePlatformOwnerLabel, removePlatformOwner })) return;
 
       // Owner delivery-bot management is handled by the dedicated route module.
       if (await handleOwnerBotRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody, serializeOwnerBotRow, listAllDeliveryBotsForOwner, getBotSlotSettings, getDeliveryBotDetailsForOwner, updateDeliveryBotForOwner, saveDeliveryBotStartConfig, serializeStartConfig, cacheDeletePrefix })) return;

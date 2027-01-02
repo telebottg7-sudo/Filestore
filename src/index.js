@@ -14,6 +14,7 @@ import { startPaymentSessionExpiryWorker } from './payments/session-expiry-worke
 import { startHttpServer } from './server.js';
 import { launchTelegramBot } from './bot/telegram-utils.js';
 import { resolveMiniAppUrl } from './web/telegram-webapp-auth.js';
+import { loadPlatformOwnersIntoLiveList } from './access/owner-repository.js';
 
 let shutdownStarted = false;
 let httpServer;
@@ -89,6 +90,7 @@ async function main() {
   if (!config.previewMode && config.mainBotToken && !pool.isMock) {
     const tokenEncryptionKey = await resolveTokenEncryptionKey(pool, config.tokenEncryptionKey);
     if (shutdownStarted) return;
+    await loadPlatformOwnersIntoLiveList(pool, config.rootOwnerIds, config.adminIds);
     const effectiveConfig = { ...config, tokenEncryptionKey, notifyTelegram: null };
     try {
       deliveryManager = createDeliveryBotManager(effectiveConfig, logger, pool);

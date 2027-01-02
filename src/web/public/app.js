@@ -33,6 +33,7 @@ const state = {
     ownerReferrals: null,
     ownerFees: null,
     databaseCenter: null,
+    ownerManagement: null,
   },
   selectedBotId: null,
   filters: {
@@ -291,6 +292,7 @@ function hasCachedViewData(view) {
   if (view === 'setup') return Boolean(state.data.bots);
   if (view === 'links') return state.filters.linksTab==='files'?Boolean(state.data.files):Boolean(state.data.links);
   if(view==='owner_database') return Boolean(state.data.databaseCenter);
+  if(view==='owner_owners') return Boolean(state.data.ownerManagement);
   if (view === 'shorteners') return Boolean(state.data.shorteners);
   if (view === 'channels') return Boolean(state.data.channels);
   if (view === 'plans') return Boolean(state.data.plans);
@@ -344,6 +346,9 @@ async function loadViewData(view = state.activeView, force = false, navigation =
     } else if(view==='owner_database'){
       const result=await api('/api/panel/owner/database');
       if(seq!==activeLoadSeq)return;state.data.databaseCenter=result;
+    } else if(view==='owner_owners'){
+      const result=await api('/api/panel/owner/owners');
+      if(seq!==activeLoadSeq)return;state.data.ownerManagement=result;
     } else if (view === 'shorteners') {
       { const result=await api('/api/panel/shorteners');if(seq!==activeLoadSeq)return;state.data.shorteners=result; }
     } else if (view === 'channels') {
@@ -487,6 +492,7 @@ const NAV_ICONS = {
   owner_link_analytics: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
   owner_referrals: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M20 12v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><rect x="2" y="7" width="20" height="5" rx="1"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/></svg>',
   owner_database: '<svg class="nav-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>',
+  owner_owners: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M12 2l7 4v6c0 5-3.5 9.5-7 10-3.5-.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/></svg>',
   owner_delivery: '<svg class="nav-icon" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
 };
 
@@ -527,7 +533,7 @@ function getNavSections() {
     {title:'Content',items:[byId.links,...(owner?[item('owner_link_analytics','Link analytics')]:[])]},
     {title:'Monetization',items:[byId.shorteners,byId.plans,byId.premium_members,...(owner?[item('owner_referrals','Referrals')]:[])]},
     {title:'Finance',items:[byId.wallet,...(owner?[item('owner_payments','Payments & gateways'),item('owner_withdrawals','Withdrawals',ov?.ownerSummary?.pendingWithdrawals??null)]:[])]},
-    {title:'System',items:[...(owner?[item('owner_database','Database center'),item('owner_delivery','Delivery & auto-delete')]:[]),byId.token]}
+    {title:'System',items:[...(owner?[item('owner_owners','Owners'),item('owner_database','Database center'),item('owner_delivery','Delivery & auto-delete')]:[]),byId.token]}
   ];
   return sections;
 }
@@ -2884,8 +2890,84 @@ function renderActiveView() {
     case 'owner_referrals': return renderOwnerReferrals();
     case 'owner_delivery': return renderOwnerDelivery();
     case 'owner_database': return renderDatabaseCenter();
+    case 'owner_owners': return renderOwnerManagement();
     default: return renderOverview();
   }
+}
+
+function renderOwnerManagement() {
+  const d = state.data.ownerManagement;
+  if (state.loading && !d) return `<div class="surface">${renderSkeletonRows(4)}</div>`;
+  const owners = d?.owners || [];
+  const currentId = String(d?.currentUserId || state.user?.userId || '');
+
+  return `
+    <div class="page-header">
+      <div>
+        <h1>Platform Owners</h1>
+        <p class="page-sub">Add or remove co-owners with full access. Changes apply immediately.</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" id="btn-add-owner">Add Owner</button>
+      </div>
+    </div>
+
+    <div class="surface">
+      <div class="surface-header">
+        <div>
+          <div class="surface-title">Active Owners (${owners.length})</div>
+          <div class="surface-meta">Root owner and environment owners are protected from removal.</div>
+        </div>
+      </div>
+
+      ${owners.length === 0 ? `
+        <div class="empty-state">
+          <h3>No owners loaded</h3>
+          <button class="btn btn-primary" id="btn-add-owner-empty">Add Owner</button>
+        </div>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Owner</th>
+                <th>Telegram ID</th>
+                <th>Role</th>
+                <th>Added By</th>
+                <th class="col-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${owners.map((o) => {
+                const isSelf = String(o.telegramId) === currentId;
+                const display = o.label || o.firstName || (o.username ? `@${o.username}` : `User ${o.telegramId}`);
+                const sub = o.username ? `@${o.username}` : (o.firstName && o.label ? o.firstName : (isSelf ? 'You' : ''));
+                const roleLabel = o.source === 'root' ? 'Root Owner' : o.source === 'env' ? 'Env Owner' : 'Co-owner';
+                const canRemove = !o.protected && !isSelf;
+                return `
+                  <tr>
+                    <td data-label="Owner">
+                      <div class="cell-primary">${esc(display)}${isSelf ? ' <span class="status-ok">(You)</span>' : ''}</div>
+                      ${sub ? `<div class="cell-sub">${esc(sub)}</div>` : ''}
+                    </td>
+                    <td data-label="Telegram ID" class="mono">${esc(o.telegramId)}</td>
+                    <td data-label="Role"><span class="${o.protected ? 'status-ok' : 'status-muted'}">${esc(roleLabel)}</span></td>
+                    <td data-label="Added By" class="mono">${o.addedBy ? esc(o.addedBy) : 'System'}</td>
+                    <td data-label="Actions" class="col-right">
+                      <div class="row-actions">
+                        ${!o.protected ? `<button class="btn btn-sm" data-edit-owner="${esc(o.telegramId)}">Edit</button>` : ''}
+                        ${canRemove ? `<button class="btn btn-sm btn-danger" data-remove-owner="${esc(o.telegramId)}">Remove</button>` : `<span class="status-muted" style="font-size:12px;">${o.protected ? 'Protected' : 'Current'}</span>`}
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
 }
 
 function renderWorkspace() {
@@ -3032,6 +3114,78 @@ function bindWorkspaceEvents() {
     openModal({title:'Restore to fresh standby',bodyHtml:`<p>Backup: ${esc(formatDateTime(m.createdAt))} · ${esc(m.source)} · ${Number(m.parts)} parts.</p><p>Restore to the configured inactive standby, not the live database.</p><div class="field"><label for="db-confirm" class="field-label">Type CONFIRM</label><input id="db-confirm" class="input" name="confirmation" required autocomplete="off"></div>`,submitLabel:'Start restore',onSubmit:async({confirmation})=>{await api('/api/panel/owner/database/restore',{method:'POST',body:{fileId,confirmation}});toast('Restore started. Refresh to check progress.');await loadViewData('owner_database');}});
     return false;
   }}));
+
+  // Platform Owners management events
+  const openAddOwner = () => openModal({
+    title: 'Add Platform Owner',
+    submitLabel: 'Add Owner',
+    bodyHtml: `
+      <p>Co-owners get full access to the bot and control panel immediately.</p>
+      <div class="form-grid">
+        <div class="field span-2">
+          <label class="field-label">Telegram User ID</label>
+          <input class="input mono" name="telegramId" inputmode="numeric" pattern="[0-9]+" placeholder="e.g. 1234567890" required />
+        </div>
+        <div class="field span-2">
+          <label class="field-label">Label (optional)</label>
+          <input class="input" name="label" maxlength="60" placeholder="e.g. Partner / Co-admin" />
+        </div>
+      </div>
+    `,
+    onSubmit: async (vals) => {
+      const res = await api('/api/panel/owner/owners', {
+        method: 'POST',
+        body: { telegramId: String(vals.telegramId || '').trim(), label: vals.label || '' },
+      });
+      state.data.ownerManagement = res;
+      toast(`Owner ${res.owner?.telegramId || vals.telegramId} added.`);
+      render();
+    },
+  });
+  document.getElementById('btn-add-owner')?.addEventListener('click', openAddOwner);
+  document.getElementById('btn-add-owner-empty')?.addEventListener('click', openAddOwner);
+
+  appEl.querySelectorAll('[data-edit-owner]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const tid = el.dataset.editOwner;
+      const existing = (state.data.ownerManagement?.owners || []).find((o) => String(o.telegramId) === tid);
+      openModal({
+        title: `Edit Owner ${tid}`,
+        submitLabel: 'Save Label',
+        bodyHtml: `
+          <div class="field">
+            <label class="field-label">Label</label>
+            <input class="input" name="label" maxlength="60" value="${esc(existing?.label || '')}" placeholder="e.g. Co-admin" />
+          </div>
+        `,
+        onSubmit: async (vals) => {
+          await api(`/api/panel/owner/owners/${encodeURIComponent(tid)}`, {
+            method: 'PATCH',
+            body: { label: vals.label || '' },
+          });
+          toast('Owner label updated.');
+          await loadViewData('owner_owners', true);
+        },
+      });
+    });
+  });
+
+  appEl.querySelectorAll('[data-remove-owner]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const tid = el.dataset.removeOwner;
+      openModal({
+        title: 'Remove Platform Owner',
+        submitLabel: 'Remove Owner',
+        bodyHtml: `<p>Remove owner access for Telegram ID <strong class="mono">${esc(tid)}</strong>? Their owner access stops immediately.</p>`,
+        onSubmit: async () => {
+          const res = await api(`/api/panel/owner/owners/${encodeURIComponent(tid)}`, { method: 'DELETE' });
+          state.data.ownerManagement = res;
+          toast(`Owner ${tid} removed.`);
+          render();
+        },
+      });
+    });
+  });
   // User and premium directory search/filter events
   const bindDirectorySearch = (inputId, view, buildUrl, saveValue) => {
     document.getElementById(inputId)?.addEventListener('input', (e) => {

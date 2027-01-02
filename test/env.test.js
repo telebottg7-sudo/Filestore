@@ -31,7 +31,7 @@ test('four-field deployment works with the simplified environment names', () => 
   const config=loadRuntimeConfig(source);
   assert.equal(config.previewMode,false);
   assert.equal(config.mainBotToken,source.BOT_TOKEN);
-  assert.deepEqual(config.adminIds,[12345]);
+  assert.deepEqual(config.adminIds,[1572773888,12345]);
   assert.equal(config.databaseUrl,source.DATABASE_URL);
   assert.equal(config.ecoMode,true);
   assert.equal(loadConfig({...source,DATABASE_ACTIVE:'standby'}).databaseUrl,source.BACKUP_DATABASE_URL);
