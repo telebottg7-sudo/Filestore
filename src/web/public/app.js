@@ -34,6 +34,10 @@ const state = {
     ownerFees: null,
     databaseCenter: null,
     ownerManagement: null,
+    shortenerAnalytics: null,
+    promos: null,
+    bans: null,
+    broadcastTemplates: null,
   },
   selectedBotId: null,
   filters: {
@@ -56,6 +60,8 @@ const state = {
     overviewDays: 7,
     overviewTab: 'stats',
     channelsTab: 'storage',
+    shortenerAnalyticsDays: 7,
+    bansSearch: '',
   },
   freshRotatedToken: null,
 };
@@ -147,6 +153,14 @@ function formatDateTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function toDateTimeLocalValue(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function toast(message, isError = false) {
@@ -298,6 +312,8 @@ function hasCachedViewData(view) {
   if (view === 'plans') return Boolean(state.data.plans);
   if (view === 'wallet') return Boolean(state.data.wallet);
   if (view === 'broadcasts') return Boolean(state.data.broadcasts);
+  if (view === 'promos') return Boolean(state.data.promos);
+  if (view === 'bans') return Boolean(state.data.bans);
   if (view === 'users') return Boolean(state.data.users);
   if (view === 'owner_bots') return Boolean(state.selectedBotId ? state.data.ownerBotDetail : state.data.ownerBots);
   if (view === 'premium_members') return Boolean(state.data.premiumMembers);
@@ -350,7 +366,14 @@ async function loadViewData(view = state.activeView, force = false, navigation =
       const result=await api('/api/panel/owner/owners');
       if(seq!==activeLoadSeq)return;state.data.ownerManagement=result;
     } else if (view === 'shorteners') {
-      { const result=await api('/api/panel/shorteners');if(seq!==activeLoadSeq)return;state.data.shorteners=result; }
+      const days = [7, 30].includes(Number(state.filters.shortenerAnalyticsDays)) ? Number(state.filters.shortenerAnalyticsDays) : 7;
+      const [result, analyticsRes] = await Promise.all([
+        api('/api/panel/shorteners'),
+        api(`/api/panel/shorteners/analytics?days=${days}`).catch(() => ({ analytics: null })),
+      ]);
+      if (seq !== activeLoadSeq) return;
+      state.data.shorteners = result;
+      state.data.shortenerAnalytics = analyticsRes?.analytics ?? null;
     } else if (view === 'channels') {
       { const result=await api('/api/panel/channels');if(seq!==activeLoadSeq)return;state.data.channels=result; }
     } else if (view === 'plans') {
@@ -358,7 +381,23 @@ async function loadViewData(view = state.activeView, force = false, navigation =
     } else if (view === 'wallet') {
       { const result=await api('/api/panel/wallet');if(seq!==activeLoadSeq)return;state.data.wallet=result; }
     } else if (view === 'broadcasts') {
-      { const result=await api('/api/panel/broadcasts');if(seq!==activeLoadSeq)return;state.data.broadcasts=result; }
+      const [result, tplRes] = await Promise.all([
+        api('/api/panel/broadcasts'),
+        api('/api/panel/broadcasts/templates').catch(() => ({ templates: [] })),
+      ]);
+      if (seq !== activeLoadSeq) return;
+      state.data.broadcasts = result;
+      state.data.broadcastTemplates = tplRes?.templates || [];
+    } else if (view === 'promos') {
+      const result = await api('/api/panel/promos');
+      if (seq !== activeLoadSeq) return;
+      state.data.promos = result;
+    } else if (view === 'bans') {
+      const params = new URLSearchParams();
+      if (state.filters.bansSearch.trim()) params.set('q', state.filters.bansSearch.trim());
+      const result = await api(`/api/panel/bans${params.toString() ? `?${params.toString()}` : ''}`);
+      if (seq !== activeLoadSeq) return;
+      state.data.bans = result;
     } else if (view === 'users') {
       const params = new URLSearchParams({ q: state.filters.usersSearch.trim() });
       if (state.filters.usersBotId) params.set('botId', state.filters.usersBotId);
@@ -493,6 +532,8 @@ const NAV_ICONS = {
   owner_referrals: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M20 12v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><rect x="2" y="7" width="20" height="5" rx="1"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/></svg>',
   owner_database: '<svg class="nav-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>',
   owner_owners: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M12 2l7 4v6c0 5-3.5 9.5-7 10-3.5-.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/></svg>',
+  promos: '<svg class="nav-icon" viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>',
+  bans: '<svg class="nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>',
   owner_delivery: '<svg class="nav-icon" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
 };
 
@@ -529,9 +570,9 @@ function getNavSections() {
   const owner=state.user?.isOwner;
   const sections=[
     {title:'Overview',items:[byId.overview,...(owner?[item('owner_kpis','Platform metrics')]:[])]},
-    {title:'Bot management',items:[byId.setup,...(owner?[item('owner_bots','All delivery bots',ov?.ownerSummary?.totalDeliveryBots??null)]:[]),byId.channels,byId.broadcasts,byId.users]},
+    {title:'Bot management',items:[byId.setup,...(owner?[item('owner_bots','All delivery bots',ov?.ownerSummary?.totalDeliveryBots??null)]:[]),byId.channels,byId.broadcasts,byId.users,item('bans','Banned Users')]},
     {title:'Content',items:[byId.links,...(owner?[item('owner_link_analytics','Link analytics')]:[])]},
-    {title:'Monetization',items:[byId.shorteners,byId.plans,byId.premium_members,...(owner?[item('owner_referrals','Referrals')]:[])]},
+    {title:'Monetization',items:[byId.shorteners,byId.plans,item('promos','Promos'),byId.premium_members,...(owner?[item('owner_referrals','Referrals')]:[])]},
     {title:'Finance',items:[byId.wallet,...(owner?[item('owner_payments','Payments & gateways'),item('owner_withdrawals','Withdrawals',ov?.ownerSummary?.pendingWithdrawals??null)]:[])]},
     {title:'System',items:[...(owner?[item('owner_owners','Owners'),item('owner_database','Database center'),item('owner_delivery','Delivery & auto-delete')]:[]),byId.token]}
   ];
@@ -1077,6 +1118,7 @@ function renderBroadcasts() {
   if (state.loading && !d) return `<div class="surface">${renderSkeletonRows(5)}</div>`;
   const bots = d?.bots || [];
   const campaigns = d?.campaigns || [];
+  const templates = state.data.broadcastTemplates || [];
   const isOwnerMode = Boolean(d?.isOwnerMode || state.user?.isOwner);
 
   const formatBotOption = (b) => {
@@ -1093,13 +1135,25 @@ function renderBroadcasts() {
     <div class="page-header">
       <div>
         <h1>Broadcasts</h1>
-        <p class="page-sub">${isOwnerMode ? 'Send broadcasts on behalf of any creator or platform Delivery Bot.' : 'Message subscribers of your Delivery Bot.'}</p>
+        <p class="page-sub">${isOwnerMode ? 'Schedule & send broadcasts across any Delivery Bot.' : 'Schedule & message subscribers of your Delivery Bot.'}</p>
       </div>
     </div>
 
     <div class="surface">
       <div class="surface-header">
         <div class="surface-title">New Broadcast</div>
+        ${bots.length > 0 ? `
+          <div class="surface-actions" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${templates.length > 0 ? `
+              <select id="bc-template-select" class="select" style="width:auto;min-width:140px;padding:4px 8px;font-size:12.5px;" aria-label="Load template">
+                <option value="">Load template…</option>
+                ${templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+              </select>
+              <button type="button" class="btn btn-sm btn-danger" id="btn-del-bc-template" title="Delete selected template" style="display:none;">Delete</button>
+            ` : ''}
+            <button type="button" class="btn btn-sm" id="btn-save-bc-template">Save Template</button>
+          </div>
+        ` : ''}
       </div>
       <div class="surface-body">
         ${bots.length === 0 ? `
@@ -1128,9 +1182,13 @@ function renderBroadcasts() {
                 <label class="field-label" for="bc-btn-url">Button URL (optional)</label>
                 <input id="bc-btn-url" class="input mono" name="buttonUrl" placeholder="https://t.me/..." />
               </div>
+              <div class="field span-2">
+                <label class="field-label" for="bc-schedule">Schedule Time (optional — leave blank to send now)</label>
+                <input id="bc-schedule" class="input" type="datetime-local" name="scheduledAt" />
+              </div>
             </div>
             <div class="page-actions" style="justify-content:flex-end;">
-              <button type="submit" class="btn btn-primary">Send Broadcast</button>
+              <button type="submit" class="btn btn-primary">Send / Schedule</button>
             </div>
           </form>
         `}
@@ -1153,8 +1211,8 @@ function renderBroadcasts() {
                 <th>Campaign</th>
                 <th>Status</th>
                 <th class="col-right">Sent / Total</th>
-                <th class="col-right">Failed</th>
-                <th>Created</th>
+                <th class="col-right">Pending / Blocked</th>
+                <th>When</th>
                 <th class="col-right">Actions</th>
               </tr>
             </thead>
@@ -1167,6 +1225,8 @@ function renderBroadcasts() {
                       : (c.ownerUsername ? `@${c.ownerUsername}` : (c.ownerFirstName || (c.ownerId ? `Creator ${c.ownerId}` : ''))))
                   : '';
                 const isActive = c.status === 'pending' || c.status === 'processing';
+                const isFuture = c.scheduledAt && new Date(c.scheduledAt).getTime() > Date.now() && c.status === 'pending';
+                const statusLabel = isFuture ? 'SCHEDULED' : String(c.status).toUpperCase();
                 return `
                   <tr>
                     <td data-label="Campaign">
@@ -1174,14 +1234,15 @@ function renderBroadcasts() {
                       ${creatorLabel ? `<div class="cell-sub">${esc(creatorLabel)}</div>` : ''}
                     </td>
                     <td data-label="Status">
-                      <span class="${c.status === 'completed' ? 'status-ok' : c.status === 'cancelled' || c.status === 'failed' ? 'status-danger' : 'status-warn'}">${esc(String(c.status).toUpperCase())}</span>
+                      <span class="${c.status === 'completed' ? 'status-ok' : c.status === 'cancelled' || c.status === 'failed' ? 'status-danger' : 'status-warn'}">${esc(statusLabel)}</span>
                       ${c.lastError ? `<div class="cell-sub status-danger">${esc(String(c.lastError).slice(0, 60))}</div>` : ''}
                     </td>
-                    <td data-label="Sent / Total" class="col-right num">${Number(c.sentCount || 0)} / ${Number(c.totalRecipients || 0)}</td>
-                    <td data-label="Failed" class="col-right num">${Number(c.failedCount || 0)}</td>
-                    <td data-label="Created" class="num">${esc(formatDateTime(c.createdAt))}</td>
+                    <td data-label="Sent / Total" class="col-right num">${Number(c.sentCount || 0)} / ${Number(c.totalRecipients || 0)}${c.failedCount > 0 ? `<div class="cell-sub status-danger">${Number(c.failedCount)} failed</div>` : ''}</td>
+                    <td data-label="Pending / Blocked" class="col-right num">${Number(c.pendingCount || 0)} / ${Number(c.blockedCount || 0)}</td>
+                    <td data-label="When" class="num">${esc(formatDateTime(isFuture ? c.scheduledAt : c.createdAt))}${isFuture ? '<div class="cell-sub">Scheduled</div>' : ''}</td>
                     <td data-label="Actions" class="col-right">
                       <div class="row-actions">
+                        <button type="button" class="btn btn-sm" data-bc-report="${c.id}">Report</button>
                         ${isActive ? `<button type="button" class="btn btn-sm" data-bc-act="${c.id}:pause">Pause</button>` : ''}
                         ${c.status === 'paused' ? `<button type="button" class="btn btn-sm" data-bc-act="${c.id}:resume">Resume</button>` : ''}
                         ${c.failedCount > 0 ? `<button type="button" class="btn btn-sm" data-bc-act="${c.id}:retry">Retry Failed</button>` : ''}
@@ -1318,12 +1379,23 @@ function renderLinks() {
                 </tr>
               </thead>
               <tbody>
-                ${filtered.map((item) => `
+                ${filtered.map((item) => {
+                  const limitParts = [];
+                  if (item.kind === 'share') {
+                    if (item.maxClaims !== null && item.maxClaims !== undefined) limitParts.push(`${Number(item.claimCount || 0)}/${Number(item.maxClaims)} claims`);
+                    else if (Number(item.claimCount || 0) > 0) limitParts.push(`${Number(item.claimCount)} claims`);
+                    if (item.expiresAt) {
+                      const expired = new Date(item.expiresAt).getTime() <= Date.now();
+                      limitParts.push(`${expired ? 'Expired' : 'Exp'} ${formatDate(item.expiresAt)}`);
+                    }
+                  }
+                  const limitMeta = limitParts.join(' · ');
+                  return `
                   <tr>
                     <td data-label="Title &amp; Code">
                       <div>
                         <div class="cell-primary">${esc(item.title)}</div>
-                        <div class="cell-sub mono">${esc(item.code)}</div>
+                        <div class="cell-sub mono">${esc(item.code)}${limitMeta ? ` · ${esc(limitMeta)}` : ''}</div>
                       </div>
                     </td>
                     <td data-label="Type">${esc(item.typeLabel)}</td>
@@ -1334,13 +1406,14 @@ function renderLinks() {
                     <td data-label="Actions" class="col-right">
                       <div class="row-actions">
                         ${item.url ? `<button class="btn btn-sm" data-copy-url="${esc(item.url)}">Copy URL</button>` : ''}
-                        ${item.kind === 'share' ? `<button class="btn btn-sm" data-rename-link="${item.id}" data-link-title="${esc(item.title)}">Edit</button>` : `<button class="btn btn-sm" data-edit-paid-link="${item.kind}:${item.id}:${item.priceMinor}:${esc(item.currency)}:${esc(item.title)}">Edit</button>`}
+                        ${item.kind === 'share' ? `<button class="btn btn-sm" data-rename-link="${item.id}" data-link-title="${esc(item.title)}" data-link-expires="${esc(item.expiresAt || '')}" data-link-max-claims="${item.maxClaims ?? ''}">Edit</button>` : `<button class="btn btn-sm" data-edit-paid-link="${item.kind}:${item.id}:${item.priceMinor}:${esc(item.currency)}:${esc(item.title)}">Edit</button>`}
                         <details class="record-options"><summary class="btn btn-sm">More <span aria-hidden="true">⌄</span></summary><div class="record-options-body"><button class="btn btn-sm" data-toggle-link="${item.kind}:${item.id}:${item.isEnabled ? '0' : '1'}">${item.isEnabled ? 'Pause' : 'Enable'}</button>
                         <button class="btn btn-sm btn-danger" data-delete-link="${item.kind}:${item.id}">Delete</button></div></details>
                       </div>
                     </td>
                   </tr>
-                `).join('')}
+                `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -1359,17 +1432,34 @@ function renderShorteners() {
   const proxyOn = Boolean(d?.redirectProxyEnabled);
   const proxyAvail = d?.redirectProxyAvailable !== false;
   const proxyBase = d?.redirectProxyBaseUrl ? String(d.redirectProxyBaseUrl).replace(/^https:\/\//i, '') : '';
+  const analytics = state.data.shortenerAnalytics;
+  const totals = analytics?.totals || { started: 0, verified: 0, tooFast: 0, expired: 0, failed: 0, skippedFailover: 0, completionRate: 0 };
+  const days = Number(state.filters.shortenerAnalyticsDays || 7);
+  const statsByProvider = new Map((analytics?.providers || []).map((p) => [Number(p.id), p]));
 
   return `
     <div class="page-header">
       <div>
         <h1>URL Shorteners</h1>
-        <p class="page-sub">Enable a shortener to turn verification ON automatically.</p>
+        <p class="page-sub">Enable a shortener to turn verification ON automatically. Auto-failover alerts after 3 failures.</p>
       </div>
       <div class="page-actions">
+        <div class="segmented" role="tablist" aria-label="Analytics range">
+          <button type="button" class="seg-btn ${days === 7 ? 'active' : ''}" data-short-days="7">7d</button>
+          <button type="button" class="seg-btn ${days === 30 ? 'active' : ''}" data-short-days="30">30d</button>
+        </div>
         <button class="btn" id="btn-toggle-cp">${cpOn ? 'Pause All' : 'Enable All'}</button>
         <button class="btn btn-primary" id="btn-add-shortener">Add Shortener</button>
       </div>
+    </div>
+
+    <div class="v2-metrics" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:14px;">
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Started</span><strong>${totals.started}</strong></div>
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Verified</span><strong>${totals.verified}</strong></div>
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Completion</span><strong>${totals.completionRate}%</strong></div>
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Too Fast</span><strong>${totals.tooFast}</strong></div>
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Expired</span><strong>${totals.expired}</strong></div>
+      <div class="v2-metric" style="padding:12px;"><span class="v2-metric-label">Failed / Skips</span><strong>${totals.failed} / ${totals.skippedFailover}</strong></div>
     </div>
 
     <div class="surface">
@@ -1400,24 +1490,29 @@ function renderShorteners() {
                 <th>Provider</th>
                 <th>Base URL</th>
                 <th class="col-right">Duration</th>
-                <th class="col-right">Priority</th>
+                <th class="col-right">${days}d Conv.</th>
                 <th>Health</th>
                 <th>Status</th>
                 <th class="col-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              ${providers.map((p) => `
+              ${providers.map((p) => {
+                const st = statsByProvider.get(Number(p.id));
+                const conv = st ? `${st.verified}/${st.started} (${st.completionRate}%)` : '—';
+                const fails = Number(st?.consecutiveFailures || 0);
+                return `
                 <tr>
-                  <td data-label="Provider"><div><div class="cell-primary">${esc(p.name)}</div><div class="cell-sub mono">#${p.id}</div></div></td>
+                  <td data-label="Provider"><div><div class="cell-primary">${esc(p.name)}</div><div class="cell-sub mono">#${p.id} · P${p.priority}</div></div></td>
                   <td data-label="Base URL">
                     <div class="mono" style="font-size:12.5px;">${esc(p.baseUrl)}</div>
                     ${p.apiEndpoint ? `<div class="cell-sub mono">${esc(p.apiEndpoint)}</div>` : ''}
                   </td>
                   <td data-label="Duration" class="col-right mono">${esc(formatShortDuration(p.durationMinutes))}</td>
-                  <td data-label="Priority" class="col-right mono">${p.priority}</td>
+                  <td data-label="${days}d Conv." class="col-right mono">${esc(conv)}${st && st.tooFast > 0 ? `<div class="cell-sub">${st.tooFast} fast</div>` : ''}</td>
                   <td data-label="Health">
                     <span class="${p.lastTestStatus === 'ok' ? 'status-ok' : p.lastTestStatus === 'failed' ? 'status-danger' : 'status-muted'}">${esc(p.lastTestStatus || 'Untested')}</span>
+                    ${fails > 0 ? `<div class="cell-sub status-warn">${fails} consecutive fail</div>` : ''}
                     ${p.lastTestError ? `<div class="cell-sub status-danger">${esc(String(p.lastTestError).slice(0, 50))}</div>` : ''}
                   </td>
                   <td data-label="Status"><span class="${p.isEnabled ? 'status-ok' : 'status-muted'}">${p.isEnabled ? 'Enabled' : 'Disabled'}</span></td>
@@ -1430,7 +1525,8 @@ function renderShorteners() {
                     </div>
                   </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -2879,6 +2975,8 @@ function renderActiveView() {
     case 'plans': return renderPlans();
     case 'wallet': return renderWallet();
     case 'broadcasts': return renderBroadcasts();
+    case 'promos': return renderPromos();
+    case 'bans': return renderBans();
     case 'users': return renderUserDirectory();
     case 'premium_members': return renderPremiumDirectory();
     case 'token': return renderTokenSettings();
@@ -2893,6 +2991,148 @@ function renderActiveView() {
     case 'owner_owners': return renderOwnerManagement();
     default: return renderOverview();
   }
+}
+
+function renderPromos() {
+  const d = state.data.promos;
+  if (state.loading && !d) return `<div class="surface">${renderSkeletonRows(4)}</div>`;
+  const promos = d?.promos || [];
+  const formatBenefit = (p) => {
+    if (p.discountType === 'percent') return `${p.discountValue}% off`;
+    if (p.discountType === 'fixed_inr') return `₹${(Number(p.discountValue) / 100).toFixed(2)} off`;
+    if (p.discountType === 'free_days') return `${p.discountValue} free day(s)`;
+    return String(p.discountValue);
+  };
+  const formatApplies = (v) => v === 'paid_link' ? 'Paid Links' : v === 'premium' ? 'Premium' : 'All';
+
+  return `
+    <div class="page-header">
+      <div>
+        <h1>Promo Codes</h1>
+        <p class="page-sub">Discounts &amp; free premium trial codes. Users redeem free-day codes with <span class="mono">/promo CODE</span>.</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" id="btn-add-promo">New Promo</button>
+      </div>
+    </div>
+
+    <div class="surface">
+      <div class="surface-header">
+        <div class="surface-title">Active &amp; Saved Codes (${promos.length})</div>
+      </div>
+      ${promos.length === 0 ? `
+        <div class="empty-state">
+          <h3>No promo codes yet</h3>
+          <button class="btn btn-primary" id="btn-add-promo-empty">Create Promo Code</button>
+        </div>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Benefit</th>
+                <th>Applies To</th>
+                <th class="col-right">Uses</th>
+                <th>Status</th>
+                <th class="col-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${promos.map((p) => {
+                const statusLabel = p.isExpired ? 'Expired' : p.isEnabled ? 'Active' : 'Paused';
+                const statusClass = p.isExpired ? 'status-danger' : p.isEnabled ? 'status-ok' : 'status-muted';
+                return `
+                  <tr>
+                    <td data-label="Code">
+                      <div class="cell-primary mono">${esc(p.code)}</div>
+                      ${p.expiresAt ? `<div class="cell-sub">Exp ${esc(formatDate(p.expiresAt))}</div>` : ''}
+                    </td>
+                    <td data-label="Benefit">${esc(formatBenefit(p))}</td>
+                    <td data-label="Applies To">${esc(formatApplies(p.appliesTo))}</td>
+                    <td data-label="Uses" class="col-right mono">${p.usedCount}${p.maxUses ? ` / ${p.maxUses}` : ''}</td>
+                    <td data-label="Status"><span class="${statusClass}">${statusLabel}</span></td>
+                    <td data-label="Actions" class="col-right">
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-sm" data-toggle-promo="${p.id}:${p.isEnabled ? '0' : '1'}">${p.isEnabled ? 'Pause' : 'Enable'}</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-del-promo="${p.id}">Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderBans() {
+  const d = state.data.bans;
+  if (state.loading && !d) return `<div class="surface">${renderSkeletonRows(4)}</div>`;
+  const bans = d?.bans || [];
+
+  return `
+    <div class="page-header">
+      <div>
+        <h1>Banned Users</h1>
+        <p class="page-sub">${state.user?.isOwner ? 'Platform-wide blocks enforced before file delivery.' : 'Block abusive users from your shared files and links.'}</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" id="btn-add-ban">Ban User</button>
+      </div>
+    </div>
+
+    <div class="surface">
+      <div class="toolbar">
+        <div class="surface-title">Blocked List (${bans.length})</div>
+        <input id="bans-search" class="input search-input" type="search" placeholder="Search ID, @user, reason…" value="${esc(state.filters.bansSearch)}" />
+      </div>
+      ${bans.length === 0 ? `
+        <div class="empty-state">
+          <h3>${state.filters.bansSearch ? 'No matching banned users' : 'No banned users'}</h3>
+          ${!state.filters.bansSearch ? '<button class="btn btn-primary" id="btn-add-ban-empty">Ban User</button>' : ''}
+        </div>
+      ` : `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Telegram ID</th>
+                <th>Reason</th>
+                <th>Expires</th>
+                <th>Status</th>
+                <th class="col-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${bans.map((b) => {
+                const name = b.firstName || (b.username ? `@${b.username}` : `User ${b.userTelegramId}`);
+                return `
+                  <tr>
+                    <td data-label="User">
+                      <div class="cell-primary">${esc(name)}</div>
+                      ${b.username && b.firstName ? `<div class="cell-sub">@${esc(b.username)}</div>` : ''}
+                    </td>
+                    <td data-label="Telegram ID" class="mono">${esc(b.userTelegramId)}</td>
+                    <td data-label="Reason">${b.reason ? esc(b.reason) : '<span class="status-muted">—</span>'}</td>
+                    <td data-label="Expires" class="num">${b.expiresAt ? esc(formatDateTime(b.expiresAt)) : 'Permanent'}</td>
+                    <td data-label="Status"><span class="${b.isActive ? 'status-danger' : 'status-muted'}">${b.isActive ? 'Blocked' : 'Expired'}</span></td>
+                    <td data-label="Actions" class="col-right">
+                      <button type="button" class="btn btn-sm" data-unban="${b.id}">Unban</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
 }
 
 function renderOwnerManagement() {
@@ -3425,13 +3665,35 @@ function bindWorkspaceEvents() {
   appEl.querySelectorAll('[data-rename-link]').forEach((el) => {
     el.addEventListener('click', () => {
       const id = el.dataset.renameLink;
+      const curExp = toDateTimeLocalValue(el.dataset.linkExpires || '');
+      const curMax = el.dataset.linkMaxClaims || '';
       openModal({
-        title: 'Rename Share Link',
-        submitLabel: 'Save Title',
-        bodyHtml: `<div class="field"><label class="field-label">New Title</label><input class="input" name="title" value="${esc(el.dataset.linkTitle || '')}" maxlength="120" required /></div>`,
-        onSubmit: async ({ title }) => {
-          await api(`/api/panel/links/share/${id}`, { method: 'PATCH', body: { title } });
-          toast('Link renamed.');
+        title: 'Edit Share Link',
+        submitLabel: 'Save Changes',
+        bodyHtml: `
+          <div class="form-grid">
+            <div class="field span-2">
+              <label class="field-label">Title</label>
+              <input class="input" name="title" value="${esc(el.dataset.linkTitle || '')}" maxlength="120" required />
+            </div>
+            <div class="field">
+              <label class="field-label">Expires At (optional)</label>
+              <input class="input" name="expiresAt" type="datetime-local" value="${esc(curExp)}" />
+            </div>
+            <div class="field">
+              <label class="field-label">Max Claims (optional)</label>
+              <input class="input mono" name="maxClaims" type="number" min="1" max="1000000" value="${esc(curMax)}" placeholder="Unlimited" />
+            </div>
+          </div>
+        `,
+        onSubmit: async ({ title, expiresAt, maxClaims }) => {
+          const body = {
+            title,
+            expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+            maxClaims: String(maxClaims || '').trim() === '' ? null : Number(maxClaims),
+          };
+          await api(`/api/panel/links/share/${id}`, { method: 'PATCH', body });
+          toast('Share link updated.');
           await loadViewData('links');
         },
       });
@@ -4084,6 +4346,58 @@ function bindWorkspaceEvents() {
   });
 
   // Creator Broadcasts events
+  const tplSelect = document.getElementById('bc-template-select');
+  const delTplBtn = document.getElementById('btn-del-bc-template');
+  tplSelect?.addEventListener('change', () => {
+    const id = Number(tplSelect.value || 0);
+    if (delTplBtn) delTplBtn.style.display = id > 0 ? '' : 'none';
+    const tpl = (state.data.broadcastTemplates || []).find((t) => Number(t.id) === id);
+    if (!tpl) return;
+    const msgEl = document.getElementById('bc-msg');
+    const txtEl = document.getElementById('bc-btn-text');
+    const urlEl = document.getElementById('bc-btn-url');
+    if (msgEl) msgEl.value = tpl.messageText || '';
+    if (txtEl) txtEl.value = tpl.buttonText || '';
+    if (urlEl) urlEl.value = tpl.buttonUrl || '';
+  });
+  delTplBtn?.addEventListener('click', async () => {
+    const id = Number(tplSelect?.value || 0);
+    if (!id) return;
+    try {
+      await api(`/api/panel/broadcasts/templates/${id}`, { method: 'DELETE' });
+      toast('Template deleted.');
+      await loadViewData('broadcasts', true);
+    } catch (err) { toast(err.message, true); }
+  });
+  document.getElementById('btn-save-bc-template')?.addEventListener('click', () => {
+    const msgVal = document.getElementById('bc-msg')?.value || '';
+    const btnTextVal = document.getElementById('bc-btn-text')?.value || '';
+    const btnUrlVal = document.getElementById('bc-btn-url')?.value || '';
+    openModal({
+      title: 'Save Broadcast Template',
+      submitLabel: 'Save Template',
+      bodyHtml: `
+        <div class="field">
+          <label class="field-label">Template Name</label>
+          <input class="input" name="name" maxlength="60" placeholder="e.g. Weekend Promo" required />
+        </div>
+        <div class="field">
+          <label class="field-label">Message</label>
+          <textarea class="textarea" name="messageText" maxlength="4000" required>${esc(msgVal)}</textarea>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label class="field-label">Button Label (opt)</label><input class="input" name="buttonText" maxlength="64" value="${esc(btnTextVal)}" /></div>
+          <div class="field"><label class="field-label">Button URL (opt)</label><input class="input mono" name="buttonUrl" value="${esc(btnUrlVal)}" placeholder="https://..." /></div>
+        </div>
+      `,
+      onSubmit: async (vals) => {
+        await api('/api/panel/broadcasts/templates', { method: 'POST', body: vals });
+        toast('Template saved.');
+        await loadViewData('broadcasts', true);
+      },
+    });
+  });
+
   document.getElementById('creator-broadcast-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -4098,10 +4412,11 @@ function bindWorkspaceEvents() {
           messageText: vals.messageText,
           buttonText: vals.buttonText,
           buttonUrl: vals.buttonUrl,
+          scheduledAt: vals.scheduledAt ? new Date(vals.scheduledAt).toISOString() : undefined,
         },
       });
-      toast(`Broadcast #${res.id} queued for ${res.totalRecipients} recipient(s).`);
-      await loadViewData('broadcasts');
+      toast(res.scheduledAt ? `Broadcast #${res.id} scheduled for ${formatDateTime(res.scheduledAt)}.` : `Broadcast #${res.id} queued for ${res.totalRecipients} recipient(s).`);
+      await loadViewData('broadcasts', true);
     } catch (err) {
       toast(err.message || 'Broadcast failed.', true);
       submitBtn.disabled = false;
@@ -4113,18 +4428,194 @@ function bindWorkspaceEvents() {
       try {
         await api(`/api/panel/broadcasts/${id}/${action}`, { method: 'POST' });
         toast(`Campaign #${id} ${action} applied.`);
-        await loadViewData('broadcasts');
+        await loadViewData('broadcasts', true);
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+  appEl.querySelectorAll('[data-bc-report]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const id = el.dataset.bcReport;
+      try {
+        const { report: r } = await api(`/api/panel/broadcasts/${id}/report`);
+        const errRows = (r.errors || []).length
+          ? (r.errors || []).map((er) => `<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:4px 0;border-bottom:1px solid var(--border-hairline);"><span class="mono">${esc(er.code)}</span><strong>${er.count}</strong></div>`).join('')
+          : '<div class="cell-sub">No failed deliveries.</div>';
+        openModal({
+          title: `Broadcast #${r.id} Report`,
+          submitLabel: 'Done',
+          bodyHtml: `
+            <div class="v2-metrics" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px;">
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Sent</span><strong>${r.sent}</strong></div>
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Pending</span><strong>${r.pending + r.sending}</strong></div>
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Blocked (403)</span><strong>${r.blocked}</strong></div>
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Failed</span><strong>${r.failed}</strong></div>
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Skipped</span><strong>${r.skipped}</strong></div>
+              <div class="v2-metric" style="padding:10px;"><span class="v2-metric-label">Total</span><strong>${r.totalRecipients}</strong></div>
+            </div>
+            <div class="field-label" style="margin-bottom:4px;">Error Breakdown</div>
+            ${errRows}
+          `,
+          onSubmit: async () => true,
+        });
+      } catch (err) { toast(err.message || 'Could not load report.', true); }
+    });
+  });
+
+  // Promo Codes events
+  const openAddPromo = () => openModal({
+    title: 'Create Promo Code',
+    submitLabel: 'Create Code',
+    bodyHtml: `
+      <div class="form-grid">
+        <div class="field">
+          <label class="field-label">Code</label>
+          <input class="input mono" name="code" placeholder="SAVE20" minlength="3" maxlength="24" required />
+        </div>
+        <div class="field">
+          <label class="field-label">Applies To</label>
+          <select class="select" name="appliesTo">
+            <option value="all">All</option>
+            <option value="premium">Premium Plans</option>
+            <option value="paid_link">Paid Links</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Type</label>
+          <select class="select" name="discountType">
+            <option value="percent">% Discount</option>
+            <option value="fixed_inr">Fixed INR (paise)</option>
+            <option value="free_days">Free Premium Days</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Value (% / paise / days)</label>
+          <input class="input mono" name="discountValue" type="number" min="1" placeholder="20" required />
+        </div>
+        <div class="field">
+          <label class="field-label">Max Uses (optional)</label>
+          <input class="input mono" name="maxUses" type="number" min="1" placeholder="Unlimited" />
+        </div>
+        <div class="field">
+          <label class="field-label">Expires At (optional)</label>
+          <input class="input" name="expiresAt" type="datetime-local" />
+        </div>
+      </div>
+    `,
+    onSubmit: async (vals) => {
+      await api('/api/panel/promos', {
+        method: 'POST',
+        body: {
+          code: vals.code,
+          appliesTo: vals.appliesTo,
+          discountType: vals.discountType,
+          discountValue: Number(vals.discountValue),
+          maxUses: vals.maxUses ? Number(vals.maxUses) : null,
+          expiresAt: vals.expiresAt ? new Date(vals.expiresAt).toISOString() : null,
+        },
+      });
+      toast('Promo code created.');
+      await loadViewData('promos', true);
+    },
+  });
+  document.getElementById('btn-add-promo')?.addEventListener('click', openAddPromo);
+  document.getElementById('btn-add-promo-empty')?.addEventListener('click', openAddPromo);
+  appEl.querySelectorAll('[data-toggle-promo]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const [id, en] = el.dataset.togglePromo.split(':');
+      try {
+        await api(`/api/panel/promos/${id}`, { method: 'PATCH', body: { isEnabled: en === '1' } });
+        toast(en === '1' ? 'Promo enabled.' : 'Promo paused.');
+        await loadViewData('promos', true);
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+  appEl.querySelectorAll('[data-del-promo]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      try {
+        await api(`/api/panel/promos/${el.dataset.delPromo}`, { method: 'DELETE' });
+        toast('Promo code deleted.');
+        await loadViewData('promos', true);
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+
+  // Banned Users events
+  const openAddBan = () => openModal({
+    title: 'Ban User',
+    submitLabel: 'Ban User',
+    bodyHtml: `
+      <div class="form-grid">
+        <div class="field span-2">
+          <label class="field-label">Telegram User ID</label>
+          <input class="input mono" name="userTelegramId" inputmode="numeric" pattern="[0-9]+" placeholder="123456789" required />
+        </div>
+        <div class="field span-2">
+          <label class="field-label">Reason (optional)</label>
+          <input class="input" name="reason" maxlength="200" placeholder="e.g. Spam / bypass attempts" />
+        </div>
+        <div class="field span-2">
+          <label class="field-label">Expires At (optional — blank for permanent)</label>
+          <input class="input" name="expiresAt" type="datetime-local" />
+        </div>
+      </div>
+    `,
+    onSubmit: async (vals) => {
+      await api('/api/panel/bans', {
+        method: 'POST',
+        body: {
+          userTelegramId: vals.userTelegramId,
+          reason: vals.reason || null,
+          expiresAt: vals.expiresAt ? new Date(vals.expiresAt).toISOString() : null,
+        },
+      });
+      toast('User banned.');
+      await loadViewData('bans', true);
+    },
+  });
+  document.getElementById('btn-add-ban')?.addEventListener('click', openAddBan);
+  document.getElementById('btn-add-ban-empty')?.addEventListener('click', openAddBan);
+  document.getElementById('bans-search')?.addEventListener('input', (e) => {
+    state.filters.bansSearch = e.target.value;
+    clearTimeout(directorySearchTimer);
+    directorySearchTimer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams();
+        if (state.filters.bansSearch.trim()) params.set('q', state.filters.bansSearch.trim());
+        state.data.bans = await api(`/api/panel/bans${params.toString() ? `?${params.toString()}` : ''}`);
+        const focused = document.activeElement?.id === 'bans-search';
+        const cursor = focused ? document.getElementById('bans-search')?.selectionStart : null;
+        render();
+        if (focused) {
+          const next = document.getElementById('bans-search');
+          next?.focus();
+          if (cursor !== null) next?.setSelectionRange(cursor, cursor);
+        }
+      } catch (err) { toast(err.message || 'Search failed.', true); }
+    }, 300);
+  });
+  appEl.querySelectorAll('[data-unban]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      try {
+        await api(`/api/panel/bans/${el.dataset.unban}`, { method: 'DELETE' });
+        toast('User unbanned.');
+        await loadViewData('bans', true);
       } catch (err) { toast(err.message, true); }
     });
   });
 
   // Shorteners events
+  appEl.querySelectorAll('[data-short-days]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      state.filters.shortenerAnalyticsDays = Number(el.dataset.shortDays) === 30 ? 30 : 7;
+      await loadViewData('shorteners', true);
+    });
+  });
   document.getElementById('btn-toggle-cp')?.addEventListener('click', async () => {
     try {
       const next = !state.data.shorteners?.checkpointEnabled;
       await api('/api/panel/shorteners/checkpoint', { method: 'POST', body: { enabled: next } });
       toast(`Checkpoints turned ${next ? 'ON' : 'OFF'}.`);
-      await loadViewData('shorteners');
+      await loadViewData('shorteners', true);
     } catch (err) { toast(err.message, true); }
   });
   document.getElementById('btn-toggle-redirect-proxy')?.addEventListener('click', async () => {
@@ -4132,7 +4623,7 @@ function bindWorkspaceEvents() {
       const next = !state.data.shorteners?.redirectProxyEnabled;
       await api('/api/panel/shorteners/redirect-proxy', { method: 'POST', body: { enabled: next } });
       toast(next ? 'URL masking turned ON — buttons now use your domain /v/ redirect.' : 'URL masking turned OFF.');
-      await loadViewData('shorteners');
+      await loadViewData('shorteners', true);
     } catch (err) { toast(err.message, true); }
   });
 

@@ -170,7 +170,7 @@ export async function createBatchShareLink(pool, fileCodesOrIds, title = null, c
 
 async function fetchShareLinkDetails(pool, column, value, ownerId = null) {
   const linkRes = await pool.query(
-    `SELECT id, link_code, link_type, title, is_enabled, created_by, created_at, updated_at
+    `SELECT id, link_code, link_type, title, is_enabled, expires_at, max_claims, claim_count, created_by, created_at, updated_at
      FROM share_links WHERE ${column} = $1 LIMIT 1`,
     [value],
   );
@@ -211,7 +211,7 @@ export async function listShareLinks(pool, { limit = 6, offset = 0, ownerId = nu
     const countRes = await pool.query('SELECT COUNT(*)::int AS total FROM share_links WHERE created_by = $1', [uid]);
     const total = Number(countRes.rows[0]?.total ?? 0);
     const { rows } = await pool.query(
-      `SELECT sl.id, sl.link_code, sl.link_type, sl.title, sl.is_enabled, sl.created_by, sl.created_at, sl.updated_at,
+      `SELECT sl.id, sl.link_code, sl.link_type, sl.title, sl.is_enabled, sl.expires_at, sl.max_claims, sl.claim_count, sl.created_by, sl.created_at, sl.updated_at,
          COUNT(sli.file_id)::int AS item_count,
          (SELECT COUNT(*)::int FROM link_open_events e WHERE e.link_kind='share' AND e.link_id=sl.id) AS view_count,
          MIN(f.file_code) FILTER (WHERE sli.position = 1) AS first_file_code
@@ -229,7 +229,7 @@ export async function listShareLinks(pool, { limit = 6, offset = 0, ownerId = nu
   const countRes = await pool.query('SELECT COUNT(*)::int AS total FROM share_links');
   const total = Number(countRes.rows[0]?.total ?? 0);
   const { rows } = await pool.query(
-    `SELECT sl.id, sl.link_code, sl.link_type, sl.title, sl.is_enabled, sl.created_by, sl.created_at, sl.updated_at,
+    `SELECT sl.id, sl.link_code, sl.link_type, sl.title, sl.is_enabled, sl.expires_at, sl.max_claims, sl.claim_count, sl.created_by, sl.created_at, sl.updated_at,
        COUNT(sli.file_id)::int AS item_count,
        (SELECT COUNT(*)::int FROM link_open_events e WHERE e.link_kind='share' AND e.link_id=sl.id) AS view_count,
        MIN(f.file_code) FILTER (WHERE sli.position = 1) AS first_file_code
@@ -413,6 +413,71 @@ export async function setShareLinkEnabled(pool, idOrCode, enabled, ownerId = nul
     [value, Boolean(enabled)],
   );
   return rows[0] ?? null;
+}
+
+export async function updateShareLinkLimits(pool, idOrCode, { expiresAt = undefined, maxClaims = undefined } = {}, ownerId = null) {
+  const { column, value } = parseLinkIdentifier(idOrCode);
+  const updates = [];
+  const params = [value];
+  if (expiresAt !== undefined) {
+    if (expiresAt === null || String(expiresAt).trim() === '') {
+      updates.push('expires_at = NULL');
+    } else {
+      const parsed = new Date(expiresAt);
+      if (Number.isNaN(parsed.getTime())) throw new Error('Invalid expiry date.');
+      params.push(parsed.toISOString());
+      updates.push(`expires_at = $${params.length}`);
+    }
+  }
+  if (maxClaims !== undefined) {
+    if (maxClaims === null || String(maxClaims).trim() === '' || Number(maxClaims) === 0) {
+      updates.push('max_claims = NULL');
+    } else {
+      const n = Number(maxClaims);
+      if (!Number.isInteger(n) || n < 1 || n > 1_000_000) throw new Error('Max claims must be between 1 and 1,000,000.');
+      params.push(n);
+      updates.push(`max_claims = $${params.length}`);
+    }
+  }
+  if (!updates.length) return null;
+  updates.push('updated_at = NOW()');
+  let where = `${column} = $1`;
+  if (ownerId !== null && ownerId !== undefined) {
+    params.push(Number(ownerId));
+    where += ` AND created_by = $${params.length}`;
+  }
+  const { rows } = await pool.query(
+    `UPDATE share_links SET ${updates.join(', ')} WHERE ${where}
+     RETURNING id, link_code, expires_at, max_claims, claim_count`,
+    params,
+  );
+  return rows[0] ?? null;
+}
+
+export async function tryClaimShareLink(pool, linkId) {
+  const id = Number(linkId);
+  if (!Number.isSafeInteger(id) || id <= 0) return { allowed: false, reason: 'invalid' };
+  const res = await pool.query(
+    `UPDATE share_links
+     SET claim_count = COALESCE(claim_count, 0) + 1
+     WHERE id = $1
+       AND is_enabled = TRUE
+       AND (expires_at IS NULL OR expires_at > NOW())
+       AND (max_claims IS NULL OR COALESCE(claim_count, 0) < max_claims)
+     RETURNING id, claim_count, max_claims, expires_at`,
+    [id],
+  );
+  if (res.rowCount > 0) return { allowed: true, row: res.rows[0] };
+  const check = await pool.query(
+    'SELECT is_enabled, expires_at, max_claims, claim_count FROM share_links WHERE id = $1 LIMIT 1',
+    [id],
+  );
+  const row = check.rows[0];
+  if (!row) return { allowed: false, reason: 'not_found' };
+  if (!row.is_enabled) return { allowed: false, reason: 'disabled' };
+  if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) return { allowed: false, reason: 'expired' };
+  if (row.max_claims !== null && Number(row.claim_count || 0) >= Number(row.max_claims)) return { allowed: false, reason: 'max_claims' };
+  return { allowed: false, reason: 'unavailable' };
 }
 
 export async function deleteShareLink(pool, idOrCode, ownerId = null) {

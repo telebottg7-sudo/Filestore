@@ -37,12 +37,12 @@ export async function pageLinks(pool,ownerId,{page,limit,q,tab}) {
   const params=[q,limit+1,(page-1)*limit];
   const scoped=ownerId!=null;
   if(scoped)params.push(Number(ownerId));
-  const free=`SELECT 'share'::text AS kind,s.id,s.link_code AS code,COALESCE(NULLIF(s.title,''),(SELECT NULLIF(f.file_name,'') FROM share_link_items i JOIN files f ON f.id=i.file_id WHERE i.link_id=s.id ORDER BY i.position LIMIT 1),s.link_code) AS title,s.link_type::text AS link_type,NULL::bigint AS price_minor,NULL::text AS currency,s.is_enabled,NULL::timestamptz AS expires_at,s.created_at FROM share_links s ${scoped?'WHERE s.created_by=$4':''}`;
-  const paidFile=`SELECT 'paid_file'::text,p.id,p.public_code,COALESCE(NULLIF(f.file_name,''),p.public_code),'single'::text,p.price_minor,p.currency::text,p.is_enabled,p.expires_at,p.created_at FROM paid_file_links p JOIN files f ON f.id=p.file_id ${scoped?'WHERE p.created_by=$4':''}`;
-  const paidBatch=`SELECT 'paid_batch'::text,b.id,b.public_code,COALESCE(NULLIF(b.title,''),b.public_code),'batch'::text,b.price_minor,b.currency::text,b.is_enabled,b.expires_at,b.created_at FROM paid_batch_links b ${scoped?'WHERE b.created_by=$4':''}`;
+  const free=`SELECT 'share'::text AS kind,s.id,s.link_code AS code,COALESCE(NULLIF(s.title,''),(SELECT NULLIF(f.file_name,'') FROM share_link_items i JOIN files f ON f.id=i.file_id WHERE i.link_id=s.id ORDER BY i.position LIMIT 1),s.link_code) AS title,s.link_type::text AS link_type,NULL::bigint AS price_minor,NULL::text AS currency,s.is_enabled,s.expires_at,s.max_claims,s.claim_count,s.created_at FROM share_links s ${scoped?'WHERE s.created_by=$4':''}`;
+  const paidFile=`SELECT 'paid_file'::text,p.id,p.public_code,COALESCE(NULLIF(f.file_name,''),p.public_code),'single'::text,p.price_minor,p.currency::text,p.is_enabled,p.expires_at,NULL::integer,NULL::integer,p.created_at FROM paid_file_links p JOIN files f ON f.id=p.file_id ${scoped?'WHERE p.created_by=$4':''}`;
+  const paidBatch=`SELECT 'paid_batch'::text,b.id,b.public_code,COALESCE(NULLIF(b.title,''),b.public_code),'batch'::text,b.price_minor,b.currency::text,b.is_enabled,b.expires_at,NULL::integer,NULL::integer,b.created_at FROM paid_batch_links b ${scoped?'WHERE b.created_by=$4':''}`;
   const union=tab==='share'?free:tab==='paid'?[paidFile,paidBatch].join(' UNION ALL '):[free,paidFile,paidBatch].join(' UNION ALL ');
   // Every branch has aliases, even when the free branch is absent.
-  const {rows}=await pool.query(`WITH candidates(kind,id,code,title,link_type,price_minor,currency,is_enabled,expires_at,created_at) AS (${union}), page AS (
+  const {rows}=await pool.query(`WITH candidates(kind,id,code,title,link_type,price_minor,currency,is_enabled,expires_at,max_claims,claim_count,created_at) AS (${union}), page AS (
     SELECT * FROM candidates WHERE $1='' OR POSITION(LOWER($1) IN LOWER(CONCAT_WS(' ',title,code,kind,link_type)))>0
     ORDER BY created_at DESC,kind,id DESC LIMIT $2 OFFSET $3
   )

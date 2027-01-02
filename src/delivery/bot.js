@@ -25,7 +25,10 @@ import {
   cancelFamPaySession,
 } from '../payments/fampay.js';
 import { startFamPayVerificationWorker } from '../payments/fampay-worker.js';
-import { getShareLinkByCode } from '../storage/share-links-repository.js';
+import { getShareLinkByCode, tryClaimShareLink } from '../storage/share-links-repository.js';
+import { recordCheckpointEvent, recordProviderFailureAndMaybeAlert, resetProviderFailures } from '../access/checkpoint-analytics.js';
+import { isUserBanned } from '../access/bans-repository.js';
+import { redeemPromoForUser } from '../payments/promo-repository.js';
 import { escapeHtml, getCommandArgs, inspectBotChannelAccess, safeAnswer } from '../bot/telegram-utils.js';
 import { formatMoney } from '../utils/validation.js';
 import {
@@ -159,17 +162,25 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
       const useRedirectProxy = await getRedirectProxyEnabled(pool, ownerId ?? null);
       let challenge = null;
       let lastError = null;
-      for (const candidate of candidates) {
+      for (let idx = 0; idx < candidates.length; idx += 1) {
+        const candidate = candidates[idx];
         try {
           challenge = await createCheckpointChallenge(pool, config, userId, candidate, botUsername, fetch, {
             expirePrevious: false,
             ownerId: ownerId ?? null,
             useRedirectProxy,
           });
+          void recordCheckpointEvent(pool, { providerId: candidate.id, ownerTelegramId: ownerId ?? null, userTelegramId: userId, eventType: 'started' });
+          void resetProviderFailures(pool, candidate.id);
           break;
         } catch (error) {
           lastError = error;
           logger?.warn?.({ error: error.message, providerId: candidate.id, provider: candidate.name, userId }, 'Shortener checkpoint link generation failed');
+          void recordCheckpointEvent(pool, { providerId: candidate.id, ownerTelegramId: ownerId ?? null, userTelegramId: userId, eventType: 'failed' });
+          if (idx + 1 < candidates.length) {
+            void recordCheckpointEvent(pool, { providerId: candidate.id, ownerTelegramId: ownerId ?? null, userTelegramId: userId, eventType: 'skipped_failover' });
+          }
+          void recordProviderFailureAndMaybeAlert(pool, { provider: candidate, errorMessage: error.message, ownerId: ownerId ?? null, config, logger });
         }
       }
       if (challenge) {
@@ -969,6 +980,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
             'INSERT INTO activity_logs (event_type, actor_telegram_id, target_telegram_id, details) VALUES ($1, $2, $2, $3::jsonb)',
             ['checkpoint_verified', ctx.from.id, JSON.stringify({ providerId: verified.providerId, providerName: verified.providerName, ownerTelegramId: verified.ownerTelegramId })],
           ).catch(() => {});
+          void recordCheckpointEvent(pool, { providerId: verified.providerId, ownerTelegramId: verified.ownerTelegramId ?? null, userTelegramId: ctx.from.id, eventType: 'verified' });
           const resumePayload = takeCheckpointPayload(ctx.from.id, verified.ownerTelegramId);
           await ctx.reply(
             [
@@ -987,6 +999,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
         } catch (error) {
           const code = error?.code ?? 'UNKNOWN';
           if (code === 'TOO_FAST') {
+            void recordCheckpointEvent(pool, { ownerTelegramId: botOwnerScope ?? null, userTelegramId: ctx.from.id, eventType: 'too_fast' });
             return ctx.reply(
               '⏳ <b>Hold on!</b> Verification didn\'t finish properly.\n\nPlease complete the verification link and try again in a few seconds.',
               HTML,
@@ -997,6 +1010,7 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
             'Checkpoint verification rejected',
           );
           if (code === 'EXPIRED') {
+            void recordCheckpointEvent(pool, { ownerTelegramId: botOwnerScope ?? null, userTelegramId: ctx.from.id, eventType: 'expired' });
             return ctx.reply('⌛ This verification link has expired. Please open your file link again to get a fresh one.');
           }
           if (code === 'NOT_PENDING') {
@@ -1042,6 +1056,16 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
 
         const creatorOwnerScope = resolveCreatorScope(shareLink.created_by);
         if (!adminUser) {
+          const banned = await isUserBanned(pool, ctx.from.id, creatorOwnerScope);
+          if (banned) {
+            return ctx.reply(banned.reason ? `🚫 You are blocked from accessing this bot. (${banned.reason})` : '🚫 You are blocked from accessing this bot.');
+          }
+          if (shareLink.expires_at && new Date(shareLink.expires_at).getTime() <= Date.now()) {
+            return ctx.reply('⌛ This share link has expired.');
+          }
+          if (shareLink.max_claims !== null && shareLink.max_claims !== undefined && Number(shareLink.claim_count || 0) >= Number(shareLink.max_claims)) {
+            return ctx.reply('🚫 This share link has reached its maximum number of claims.');
+          }
           const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify and open the link again.', creatorOwnerScope, fallbackTelegram);
           if (!forceSub.passed) return;
 
@@ -1054,6 +1078,15 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
         for (const item of activeItems) {
           if (!item.telegram_message_id || !item.storage_chat_id || !item.storage_channel_enabled) {
             return ctx.reply('⚠️ One or more files currently have no usable storage message.');
+          }
+        }
+
+        if (!adminUser && (shareLink.expires_at || (shareLink.max_claims !== null && shareLink.max_claims !== undefined))) {
+          const claim = await tryClaimShareLink(pool, shareLink.id);
+          if (!claim.allowed) {
+            if (claim.reason === 'expired') return ctx.reply('⌛ This share link has expired.');
+            if (claim.reason === 'max_claims') return ctx.reply('🚫 This share link has reached its maximum number of claims.');
+            return ctx.reply('⏸ This share link is currently unavailable.');
           }
         }
 
@@ -1079,6 +1112,10 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
       }
       const creatorOwnerScope = resolveCreatorScope(directFile.uploaded_by);
       if (!adminUser) {
+        const banned = await isUserBanned(pool, ctx.from.id, creatorOwnerScope);
+        if (banned) {
+          return ctx.reply(banned.reason ? `🚫 You are blocked from accessing this bot. (${banned.reason})` : '🚫 You are blocked from accessing this bot.');
+        }
         const forceSub = await enforceForceSub(ctx, ctx.telegram, pool, ctx.from.id, logger, 'Then tap Verify.', creatorOwnerScope, fallbackTelegram);
         if (!forceSub.passed) return;
         const check = await verifyFileDeliveryAccess(ctx, pool, config, logger, bot.botInfo, ctx.from.id, directFile.id, forceSub, undefined, creatorOwnerScope);
@@ -1107,6 +1144,28 @@ export function createDeliveryBot(config, logger, pool, token = config.deliveryB
     } catch (error) {
       logger.error({ error: error.message, userId: ctx.from.id }, 'Paid file request failed');
       await ctx.reply('❌ Could not create purchase request: ' + error.message);
+    }
+  });
+
+  bot.command('promo', async (ctx) => {
+    const code = getCommandArgs(ctx)[0] ?? '';
+    if (!code) return ctx.reply('ℹ️ Usage: <code>/promo CODE</code>', HTML);
+    try {
+      const result = await redeemPromoForUser(pool, {
+        rawCode: code,
+        userId: ctx.from.id,
+        ownerScope: botOwnerScope ?? null,
+        targetType: 'premium',
+      });
+      if (result.freeDaysGranted > 0) {
+        return ctx.reply(`🎉 <b>Promo Applied!</b>\nYou unlocked <b>${result.freeDaysGranted} day(s)</b> of Premium access.`, HTML);
+      }
+      const label = result.promo.discountType === 'percent'
+        ? `${result.promo.discountValue}% off`
+        : `₹${(result.promo.discountValue / 100).toFixed(2)} off`;
+      return ctx.reply(`✅ Promo <b>${escapeHtml(result.promo.code)}</b> (${escapeHtml(label)}) redeemed!`, HTML);
+    } catch (error) {
+      return ctx.reply(`❌ ${escapeHtml(error.message)}`, HTML);
     }
   });
 

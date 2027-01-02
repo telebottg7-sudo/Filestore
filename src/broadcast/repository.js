@@ -12,6 +12,7 @@ export async function createCreatorBroadcast(
     caption = '',
     buttons = [],
     allowPlatformBot = false,
+    scheduledAt = null,
   },
 ) {
   const actor = Number(createdBy);
@@ -63,9 +64,17 @@ export async function createCreatorBroadcast(
       throw new Error('No tracked users for this delivery bot yet. Users are added once they start the bot.');
     }
 
+    let safeScheduledAt = null;
+    if (scheduledAt !== undefined && scheduledAt !== null && String(scheduledAt).trim() !== '') {
+      const parsed = new Date(scheduledAt);
+      if (Number.isNaN(parsed.getTime())) throw new Error('Invalid scheduled time.');
+      if (parsed.getTime() <= Date.now() + 10_000) throw new Error('Scheduled time must be in the future.');
+      safeScheduledAt = parsed.toISOString();
+    }
+
     const ins = await client.query(
-      'INSERT INTO creator_broadcasts(owner_telegram_id,delivery_bot_id,created_by,message_text,media_type,media_file_id,caption,buttons,total_recipients) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) RETURNING id',
-      [owner, botId, actor, text || mediaCaption, mediaKind, media || null, mediaCaption, JSON.stringify(buttons), count.rows[0].total],
+      'INSERT INTO creator_broadcasts(owner_telegram_id,delivery_bot_id,created_by,message_text,media_type,media_file_id,caption,buttons,total_recipients,scheduled_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) RETURNING id',
+      [owner, botId, actor, text || mediaCaption, mediaKind, media || null, mediaCaption, JSON.stringify(buttons), count.rows[0].total, safeScheduledAt],
     );
     const id = ins.rows[0].id;
 
@@ -74,8 +83,8 @@ export async function createCreatorBroadcast(
       [id, botId],
     );
     await client.query('COMMIT');
-    wakeDeliveryWorkers('broadcast-created');
-    return { id, totalRecipients: count.rows[0].total };
+    if (!safeScheduledAt) wakeDeliveryWorkers('broadcast-created');
+    return { id, totalRecipients: count.rows[0].total, scheduledAt: safeScheduledAt };
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
@@ -107,7 +116,13 @@ export async function getCreatorBroadcast(pool, owner, id) {
 
 export async function listCreatorBroadcasts(pool, owner, limit = 10) {
   const { rows } = await pool.query(
-    'SELECT id,delivery_bot_id,status,total_recipients,sent_count,failed_count,created_at,started_at,completed_at,last_error FROM creator_broadcasts WHERE owner_telegram_id=$1 ORDER BY id DESC LIMIT $2',
+    `SELECT b.id, b.delivery_bot_id, b.status, b.total_recipients, b.sent_count, b.failed_count,
+            b.scheduled_at, b.created_at, b.started_at, b.completed_at, b.last_error,
+            (SELECT COUNT(*)::int FROM creator_broadcast_recipients r WHERE r.broadcast_id=b.id AND r.status='pending') AS pending_count,
+            (SELECT COUNT(*)::int FROM creator_broadcast_recipients r WHERE r.broadcast_id=b.id AND r.status='failed' AND r.error_code='403') AS blocked_count
+     FROM creator_broadcasts b
+     WHERE b.owner_telegram_id=$1
+     ORDER BY b.id DESC LIMIT $2`,
     [Number(owner), Math.min(50, Math.max(1, Number(limit) || 10))],
   );
   return rows;
@@ -117,7 +132,9 @@ export async function listAllBroadcastsForOwner(pool, limit = 30) {
   const { rows } = await pool.query(
     `SELECT b.id, b.owner_telegram_id, b.delivery_bot_id, b.created_by, b.status,
             b.total_recipients, b.sent_count, b.failed_count,
-            b.created_at, b.started_at, b.completed_at, b.last_error,
+            b.scheduled_at, b.created_at, b.started_at, b.completed_at, b.last_error,
+            (SELECT COUNT(*)::int FROM creator_broadcast_recipients r WHERE r.broadcast_id=b.id AND r.status='pending') AS pending_count,
+            (SELECT COUNT(*)::int FROM creator_broadcast_recipients r WHERE r.broadcast_id=b.id AND r.status='failed' AND r.error_code='403') AS blocked_count,
             d.username AS bot_username,
             d.owner_telegram_id AS bot_owner_telegram_id,
             u.username AS owner_username,
@@ -134,7 +151,7 @@ export async function listAllBroadcastsForOwner(pool, limit = 30) {
 
 export async function claimCreatorBroadcast(pool, botId) {
   const { rows } = await pool.query(
-    "UPDATE creator_broadcasts SET status='processing',started_at=COALESCE(started_at,NOW()) WHERE id=(SELECT id FROM creator_broadcasts WHERE status='pending' AND delivery_bot_id=$1 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,delivery_bot_id,owner_telegram_id,message_text,media_type,media_file_id,caption,buttons",
+    "UPDATE creator_broadcasts SET status='processing',started_at=COALESCE(started_at,NOW()) WHERE id=(SELECT id FROM creator_broadcasts WHERE status='pending' AND delivery_bot_id=$1 AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,delivery_bot_id,owner_telegram_id,message_text,media_type,media_file_id,caption,buttons",
     [Number(botId)],
   );
   return rows[0] ?? null;

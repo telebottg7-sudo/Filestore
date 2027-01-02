@@ -7,6 +7,12 @@ import {
   retryCreatorBroadcast,
   setCreatorBroadcastStatus,
 } from '../../broadcast/repository.js';
+import {
+  listBroadcastTemplates,
+  saveBroadcastTemplate,
+  deleteBroadcastTemplate,
+  getBroadcastDeliveryReport,
+} from '../../broadcast/templates-repository.js';
 import { parsePositiveInt } from '../../utils/validation.js';
 
 export async function handleBroadcastRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody }) {
@@ -51,6 +57,9 @@ export async function handleBroadcastRoutes({ req, res, method, pathname, auth, 
               totalRecipients: Number(c.total_recipients || 0),
               sentCount: Number(c.sent_count || 0),
               failedCount: Number(c.failed_count || 0),
+              pendingCount: Number(c.pending_count || 0),
+              blockedCount: Number(c.blocked_count || 0),
+              scheduledAt: c.scheduled_at ?? null,
               lastError: c.last_error ?? null,
               createdAt: c.created_at,
               completedAt: c.completed_at,
@@ -91,6 +100,9 @@ export async function handleBroadcastRoutes({ req, res, method, pathname, auth, 
             totalRecipients: Number(c.total_recipients || 0),
             sentCount: Number(c.sent_count || 0),
             failedCount: Number(c.failed_count || 0),
+            pendingCount: Number(c.pending_count || 0),
+            blockedCount: Number(c.blocked_count || 0),
+            scheduledAt: c.scheduled_at ?? null,
             lastError: c.last_error ?? null,
             createdAt: c.created_at,
             completedAt: c.completed_at,
@@ -150,8 +162,39 @@ export async function handleBroadcastRoutes({ req, res, method, pathname, auth, 
           messageText,
           buttons,
           allowPlatformBot,
+          scheduledAt: body.scheduledAt || null,
         });
-        return respond(res, 201, { ok: true, id: created.id, totalRecipients: created.totalRecipients });
+        return respond(res, 201, { ok: true, id: created.id, totalRecipients: created.totalRecipients, scheduledAt: created.scheduledAt });
+      }
+
+      if (method === 'GET' && pathname === '/api/panel/broadcasts/templates') {
+        const templates = await listBroadcastTemplates(pool, auth.isOwner ? null : auth.userId).catch(() => []);
+        return respond(res, 200, { templates });
+      }
+      if (method === 'POST' && pathname === '/api/panel/broadcasts/templates') {
+        const body = await readJsonBody(req);
+        const template = await saveBroadcastTemplate(pool, {
+          ownerScope: auth.isOwner ? null : auth.userId,
+          name: body.name,
+          messageText: body.messageText,
+          buttonText: body.buttonText || null,
+          buttonUrl: body.buttonUrl || null,
+          createdBy: auth.userId,
+        });
+        return respond(res, 201, { ok: true, template });
+      }
+      const tplDeleteMatch = pathname.match(/^\/api\/panel\/broadcasts\/templates\/(\d+)$/);
+      if (method === 'DELETE' && tplDeleteMatch) {
+        const removed = await deleteBroadcastTemplate(pool, Number(tplDeleteMatch[1]), auth.isOwner ? null : auth.userId);
+        if (!removed) return respond(res, 404, { error: 'Template not found.' });
+        return respond(res, 200, { ok: true });
+      }
+
+      const reportMatch = pathname.match(/^\/api\/panel\/broadcasts\/(\d+)\/report$/);
+      if (method === 'GET' && reportMatch) {
+        const report = await getBroadcastDeliveryReport(pool, Number(reportMatch[1]), auth.isOwner ? null : auth.userId);
+        if (!report) return respond(res, 404, { error: 'Broadcast campaign not found.' });
+        return respond(res, 200, { report });
       }
   
       const broadcastActionMatch = pathname.match(/^\/api\/panel\/broadcasts\/(\d+)\/(pause|resume|cancel|retry)$/);

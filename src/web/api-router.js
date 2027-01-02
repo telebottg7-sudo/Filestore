@@ -1,4 +1,5 @@
 import { handleDatabaseCenterRoutes } from './routes/database-center-routes.js';
+import { handleGrowthOpsRoutes } from './routes/growth-ops-routes.js';
 import {
   getClientIp, isRateLimited, recordAuthFailure, clearAuthFailures,
   sendJson, readJsonBody, extractBearerToken,
@@ -461,6 +462,9 @@ export async function handlePanelApiRequest(req, res, state, logger) {
 
 // Creator and owner broadcast routes are handled by their dedicated module.
     if (await handleBroadcastRoutes({ req, res, method, pathname, auth, pool, state, parsedUrl, sendJson, readJsonBody })) return;
+
+    // Shortener analytics, promo codes, and banned users management routes.
+    if (await handleGrowthOpsRoutes({ req, res, method, pathname, parsedUrl, auth, ownerScope, pool, sendJson, readJsonBody })) return;
 
         // Creator dashboard directory endpoints are handled by their dedicated module.
     if (await handleCreatorRoutes({ res, method, pathname, auth, pool, parsedUrl, sendJson, listPanelUsers, listPanelPremiumMembers })) return;
