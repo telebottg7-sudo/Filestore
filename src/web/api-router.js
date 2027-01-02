@@ -65,6 +65,7 @@ import {
   deriveUniqueShortenerName,
 } from '../access/shortener-repository.js';
 import { shortenUrlWithProvider } from '../access/checkpoint-engine.js';
+import { getRedirectProxyEnabled, setRedirectProxyEnabled } from '../access/access-manager.js';
 import { parseStorageIdentifier } from '../storage/identifier.js';
 import {
   validateStorageChannel,
@@ -437,7 +438,7 @@ export async function handlePanelApiRequest(req, res, state, logger) {
     if (await handleFileRoutes({ res, method, pathname, parsedUrl, ownerScope, pool, sendJson, disableUnusedFilesForOwner, disableFileByIdOrCode })) return;
 
 // Shortener API routes are handled by the dedicated module.
-    if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
+    if (await handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, getRedirectProxyEnabled, setRedirectProxyEnabled, resolveMiniAppUrl, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider })) return;
 
     // Channel API routes are handled by the dedicated module.
     if (await handleChannelRoutes({ req, res, method, pathname, auth, ownerScope, pool, state, sendJson, readJsonBody, parseStorageIdentifier, validateStorageChannel, validateForceSubChannel, generateForceSubInviteLink, normalizeForceSubMode, getForceSubChannelByChatId, updateForceSubChannelMode, listStorageChannels, getStorageChannelForOwner, saveStorageChannel, updateStorageTest, setStorageEnabled, setPrimaryStorageChannel, removeStorageChannel, listForceSubChannels, getForceSubGlobal, saveForceSubChannel, setForceSubEnabled, removeForceSubChannel, setForceSubGlobal, cacheDeletePrefix })) return;

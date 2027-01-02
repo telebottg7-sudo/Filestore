@@ -35,6 +35,45 @@ async function checkpointEnabled(pool, ownerId = null) {
   return result.rowCount ? (result.rows[0].value === true || result.rows[0].value === 'true') : false;
 }
 
+export async function getRedirectProxyEnabled(pool, ownerId = null) {
+  try {
+    if (ownerId !== null && ownerId !== undefined) {
+      const result = await pool.query(
+        'SELECT redirect_proxy_enabled FROM user_creator_settings WHERE user_telegram_id = $1 LIMIT 1',
+        [Number(ownerId)],
+      );
+      return result.rowCount ? result.rows[0].redirect_proxy_enabled === true : false;
+    }
+    const result = await pool.query("SELECT value FROM app_settings WHERE key = 'checkpoint_redirect_proxy_enabled' LIMIT 1");
+    return result.rowCount ? (result.rows[0].value === true || result.rows[0].value === 'true') : false;
+  } catch (error) {
+    if (error?.code === '42703') return false;
+    return false;
+  }
+}
+
+export async function setRedirectProxyEnabled(pool, ownerId = null, enabled = false, actorId = null) {
+  const flag = Boolean(enabled);
+  if (ownerId !== null && ownerId !== undefined) {
+    const uid = Number(ownerId);
+    await pool.query('INSERT INTO users (telegram_id) VALUES ($1) ON CONFLICT (telegram_id) DO NOTHING', [uid]);
+    await pool.query(
+      `INSERT INTO user_creator_settings (user_telegram_id, redirect_proxy_enabled)
+       VALUES ($1, $2)
+       ON CONFLICT (user_telegram_id) DO UPDATE SET redirect_proxy_enabled = EXCLUDED.redirect_proxy_enabled, updated_at = NOW()`,
+      [uid, flag],
+    );
+    return flag;
+  }
+  await pool.query(
+    `INSERT INTO app_settings (key, value, updated_by)
+     VALUES ('checkpoint_redirect_proxy_enabled', $1::jsonb, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+    [flag ? 'true' : 'false', actorId ?? null],
+  );
+  return flag;
+}
+
 export async function evaluateAccess(pool, request, forceSubResult, now = new Date()) {
   if (!forceSubResult?.passed) {
     return { allowed: false, reason: 'force_subscription_required', missingChannels: forceSubResult?.missing ?? [] };

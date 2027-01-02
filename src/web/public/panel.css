@@ -2572,3 +2572,163 @@ table.data-table .row-actions{gap:5px}
   .topbar .brand-logo-svg{width:24px;height:24px}
   .account-pill{max-width:44px;padding:4px}
 }
+
+/* Compact Anti-Scroll Polish (Desktop & Telegram Mini App) */
+.ui-mobile-tabs { display: none; }
+.content { padding: 18px clamp(14px, 2.2vw, 28px) 32px; }
+.page-header, .v2-page-head { margin-bottom: 14px; }
+.page-header h1, .v2-page-head h1 { font-size: clamp(21px, 2.2vw, 26px); }
+.surface { margin-bottom: 12px; }
+.surface-header { padding: 10px 14px; }
+.surface-body { padding: 12px 14px; }
+.v2-creator-balance, .v2-stars-card { padding: 14px 16px; }
+.v2-balance-amount { font-size: clamp(26px, 3.2vw, 34px); margin: 6px 0; }
+.v2-balance-stats { margin-top: 10px; padding-top: 8px; }
+.v2-metrics { gap: 10px; margin-bottom: 12px; }
+.v2-metric { padding: 12px 14px; gap: 4px; }
+.v2-metric strong { font-size: clamp(19px, 1.9vw, 23px); }
+.v2-dashboard-grid { gap: 12px; margin-bottom: 12px; }
+.v2-creator-action { min-height: 52px; padding: 9px 12px; gap: 8px; font-size: 13px; }
+.v2-creator-action svg { width: 18px; height: 18px; }
+.v2-creator-activity, .v2-creator-setup { padding: 8px 0; }
+.v2-health-row { padding: 9px 0; }
+.v2-updated { margin: 8px 0 0; font-size: 11.5px; }
+.stats-chart-svg { max-height: 190px; }
+table.data-table th { padding: 9px 12px; }
+table.data-table td { padding: 9px 12px; font-size: 13px; }
+.v2-status { padding: 4px 8px; font-size: 11.5px; background: transparent; }
+.v2-currency { border: 0; padding: 0; background: transparent; font-size: 11px; letter-spacing: 0.04em; }
+
+@media (max-width: 860px) {
+  .ui-mobile-tabs {
+    display: flex;
+    width: 100%;
+    margin: 0 0 10px;
+    padding: 3px;
+    gap: 3px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 10px;
+  }
+  .ui-mobile-tabs .seg-btn {
+    flex: 1 1 0;
+    min-height: 36px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+    text-align: center;
+  }
+  .ui-tab-scope[data-active-tab="stats"] .ui-tab-panel:not([data-panel="stats"]),
+  .ui-tab-scope[data-active-tab="activity"] .ui-tab-panel:not([data-panel="activity"]),
+  .ui-tab-scope[data-active-tab="setup"] .ui-tab-panel:not([data-panel="setup"]),
+  .ui-tab-scope[data-active-tab="storage"] .ui-tab-panel:not([data-panel="storage"]),
+  .ui-tab-scope[data-active-tab="fsub"] .ui-tab-panel:not([data-panel="fsub"]) {
+    display: none;
+  }
+  .ui-tab-scope .v2-dashboard-grid:not(:has(.ui-tab-panel[data-panel="stats"])) {
+    margin-bottom: 0;
+  }
+  .ui-tab-scope[data-active-tab="stats"] .v2-creator-tools,
+  .ui-tab-scope[data-active-tab="activity"] .v2-creator-tools,
+  .ui-tab-scope[data-active-tab="setup"] .v2-creator-charts {
+    display: none;
+  }
+
+  /* Compact mobile shell padding */
+  .topbar, html.dark .topbar { min-height: 50px; padding: 5px 10px; }
+  .mobile-bottom-nav, html.dark .mobile-bottom-nav { min-height: 52px; padding: 3px 6px calc(3px + env(safe-area-inset-bottom)); }
+  .mobile-nav-btn { min-height: 44px; font-size: 10px; }
+  .content { padding: 10px 10px calc(68px + env(safe-area-inset-bottom)); }
+  .v2-page-head, .page-header { margin-bottom: 10px; gap: 6px; }
+  .v2-eyebrow { font-size: 11px; margin-bottom: 1px; }
+  .v2-page-head h1, .page-header h1 { font-size: 20px; }
+  .v2-page-head p, .page-sub { font-size: 12px; margin-top: 1px; }
+  .v2-creator-wallet-grid { gap: 8px; margin-bottom: 10px; grid-template-columns: minmax(0, 1fr); }
+  .v2-creator-balance { padding: 12px 14px; }
+  .v2-balance-amount { font-size: 26px; margin: 4px 0 6px; }
+  .v2-balance-stats { margin-top: 8px; padding-top: 7px; gap: 6px; }
+  .v2-balance-stats small { font-size: 10.5px; }
+  .v2-balance-stats strong { font-size: 12.5px; }
+  .v2-stars-card { padding: 10px 14px; gap: 6px 10px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: nowrap; }
+  .v2-stars-card .v2-balance-top { font-size: 12.5px; }
+  .v2-stars-card .v2-balance-stats, .v2-stars-card .v2-currency { display: none; }
+  .v2-stars-value { font-size: 18px; white-space: nowrap; }
+  .v2-stars-value span { font-size: 12px; }
+  .v2-stars-card > .btn { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+  .v2-metrics { gap: 7px; margin-bottom: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .v2-metric { padding: 9px 11px; gap: 2px; border-radius: 10px; flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; column-gap: 8px; }
+  .v2-metric-icon { width: 26px; height: 26px; border-radius: 7px; }
+  .v2-metric-icon .nav-icon, .v2-metric-icon .ui-icon { width: 15px; height: 15px; }
+  .v2-metric-label { font-size: 11px; order: 2; flex: 1 1 60%; }
+  .v2-metric strong { font-size: 17px; order: 3; width: 100%; margin-top: 2px; }
+  .v2-metric-sub { display: none; }
+  .stats-chart-svg { max-height: 165px; }
+  .v2-creator-quick { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .v2-creator-action { min-height: 44px; padding: 8px 10px; font-size: 12.5px; }
+
+  /* Compact 2-column mobile data-table cards (cuts vertical scrolling ~60%) */
+  table.data-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  table.data-table td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 0;
+    border-bottom: 0;
+    text-align: left;
+    font-size: 12.5px;
+    min-width: 0;
+  }
+  table.data-table td::before {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    padding: 0;
+    line-height: 1.2;
+  }
+  table.data-table td > * {
+    justify-self: start;
+    text-align: left;
+  }
+  table.data-table td:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 5px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border-hairline) 65%, transparent);
+  }
+  table.data-table td:first-child::before {
+    display: none;
+  }
+  table.data-table td[data-label="Base URL"],
+  table.data-table td[data-label="Join Link"] {
+    grid-column: 1 / -1;
+  }
+  table.data-table td[data-label="Actions"]:has(.row-actions) {
+    grid-column: 1 / -1;
+    display: block;
+    padding: 7px 0 0;
+    margin-top: 2px;
+    border-top: 1px solid color-mix(in srgb, var(--border-hairline) 65%, transparent);
+  }
+  table.data-table td[data-label="Actions"]:has(.row-actions)::before {
+    display: none;
+  }
+  table.data-table td[data-label="Actions"]:has(.row-actions) > .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    justify-content: flex-start;
+  }
+  table.data-table td[data-label="Actions"] .row-actions > .btn {
+    width: auto;
+    flex: 1 1 auto;
+    min-height: 36px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+}

@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { brotliCompress, gzip, constants as zlibConstants } from 'node:zlib';
 import { getOperationalHealth } from './admin/operational-health.js';
 import { handlePanelApiRequest } from './web/api-router.js';
+import { handleVerificationRedirect } from './web/verification-redirect.js';
 
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
@@ -174,6 +175,11 @@ export function startHttpServer(state, logger) {
 
     if (urlPath.startsWith('/api/panel/')) {
       return handlePanelApiRequest(req, res, state, logger);
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && urlPath.startsWith('/v/')) {
+      const code = urlPath.slice('/v/'.length);
+      return handleVerificationRedirect(req, res, state, logger, code);
     }
 
     if (req.method === 'GET' && urlPath.startsWith('/assets/')) {

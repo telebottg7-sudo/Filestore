@@ -1,15 +1,22 @@
 // Creator/owner shortener provider API routes.
-export async function handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider }) {
+export async function handleShortenerRoutes({ req, res, method, pathname, auth, ownerScope, pool, config, sendJson, readJsonBody, listShortenerProviders, getGlobalCheckpointEnabled, getCreatorSettings, getRedirectProxyEnabled, setRedirectProxyEnabled, resolveMiniAppUrl, normalizeShortenerUrls, deriveUniqueShortenerName, addShortenerProvider, setGlobalCheckpointEnabled, setCreatorCheckpointEnabled, getShortenerProviderById, decryptShortenerApiKey, shortenUrlWithProvider, markShortenerTest, updateShortenerName, updateShortenerCredentials, setShortenerEnabled, setShortenerVerificationMode, syncCheckpointEnabledWithProviders, setShortenerPriority, setShortenerDuration, removeShortenerProvider }) {
   const respond = (...args) => { sendJson(...args); return true; };
       if (method === 'GET' && pathname === '/api/panel/shorteners') {
-        const [providers, checkpointEnabled] = await Promise.all([
+        const redirectProxyBaseUrl = typeof resolveMiniAppUrl === 'function' ? resolveMiniAppUrl(config) : null;
+        const [providers, checkpointEnabled, redirectProxyEnabled] = await Promise.all([
           listShortenerProviders(pool, ownerScope),
           auth.isOwner
             ? getGlobalCheckpointEnabled(pool)
             : getCreatorSettings(pool, auth.userId).then((s) => Boolean(s.checkpoint_enabled)),
+          typeof getRedirectProxyEnabled === 'function'
+            ? getRedirectProxyEnabled(pool, ownerScope)
+            : Promise.resolve(false),
         ]);
         return respond(res, 200, {
           checkpointEnabled,
+          redirectProxyEnabled: Boolean(redirectProxyEnabled),
+          redirectProxyAvailable: Boolean(redirectProxyBaseUrl),
+          redirectProxyBaseUrl,
           providers: providers.map((p) => ({
             id: p.id,
             name: p.name,
@@ -98,6 +105,25 @@ export async function handleShortenerRoutes({ req, res, method, pathname, auth, 
           await setCreatorCheckpointEnabled(pool, auth.userId, enabled);
         }
         return respond(res, 200, { ok: true, checkpointEnabled: enabled });
+      }
+
+      if (method === 'POST' && pathname === '/api/panel/shorteners/redirect-proxy') {
+        if (typeof setRedirectProxyEnabled !== 'function') {
+          return respond(res, 501, { error: 'Redirect masking is unavailable.' });
+        }
+        const body = await readJsonBody(req);
+        const enabled = Boolean(body.enabled);
+        const redirectProxyBaseUrl = typeof resolveMiniAppUrl === 'function' ? resolveMiniAppUrl(config) : null;
+        if (enabled && !redirectProxyBaseUrl) {
+          return respond(res, 400, { error: 'Set a public HTTPS APP_URL (or deploy on Render) before turning URL masking ON.' });
+        }
+        await setRedirectProxyEnabled(pool, ownerScope, enabled, auth.userId);
+        return respond(res, 200, {
+          ok: true,
+          redirectProxyEnabled: enabled,
+          redirectProxyAvailable: Boolean(redirectProxyBaseUrl),
+          redirectProxyBaseUrl,
+        });
       }
   
       const shortenerTestMatch = pathname.match(/^\/api\/panel\/shorteners\/(\d+)\/test$/);

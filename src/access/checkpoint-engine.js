@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { assertPublicHttpsUrl, decryptShortenerApiKey, getShortenerProviderById } from './shortener-repository.js';
+import { buildRedirectProxyUrl, generateRedirectCode, parseSafeRedirectTarget } from '../web/verification-redirect.js';
 
 export const DEFAULT_MIN_VERIFY_SECONDS = 15;
 export const DEFAULT_SESSION_TTL_MINUTES = 30;
@@ -285,7 +286,26 @@ export async function createCheckpointChallenge(pool, config, userId, providerIn
 
   try {
     const { shortUrl } = await shortenUrlWithProvider(provider, destinationUrl, apiKey, fetchImpl);
-    return { shortUrl, destinationUrl, session, provider };
+    let verifyUrl = shortUrl;
+    let redirectCode = null;
+    if (options.useRedirectProxy === true) {
+      const safeTarget = parseSafeRedirectTarget(shortUrl);
+      const candidateCode = generateRedirectCode();
+      const proxyUrl = safeTarget ? buildRedirectProxyUrl(config, candidateCode) : null;
+      if (proxyUrl && safeTarget) {
+        try {
+          await pool.query(
+            'UPDATE checkpoint_sessions SET redirect_code = $2, short_url = $3 WHERE id = $1',
+            [session.id, candidateCode, safeTarget],
+          );
+          verifyUrl = proxyUrl;
+          redirectCode = candidateCode;
+        } catch {
+          // Keep direct shortUrl fallback if DB migration hasn't applied yet.
+        }
+      }
+    }
+    return { shortUrl, verifyUrl, redirectCode, destinationUrl, session, provider };
   } catch (error) {
     await pool.query("UPDATE checkpoint_sessions SET status = 'failed' WHERE id = $1", [session.id]).catch(() => {});
     throw error;

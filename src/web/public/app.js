@@ -53,6 +53,8 @@ const state = {
     premiumSearch: '',
     premiumStatus: 'all',
     overviewDays: 7,
+    overviewTab: 'stats',
+    channelsTab: 'storage',
   },
   freshRotatedToken: null,
 };
@@ -756,39 +758,53 @@ function renderDatabaseCenter(){
  <section class="surface"><div class="surface-header"><h2 class="surface-title">Recent backups</h2></div><div class="surface-body">${(b.history||[]).length?(b.history||[]).map(x=>`<div class="v2-backup-row"><span><strong>${date(x.createdAt)}</strong><small>${esc(x.source||'PostgreSQL')} · ${size(x.totalBytes)}</small></span><button class="btn btn-sm" data-copy-url="${esc(x.manifestFileId||'')}" ${x.manifestFileId?'':'disabled'}>Copy manifest ID</button></div>`).join(''):'<p class="surface-meta">No cataloged backups yet.</p>'}</div></section>
  `;
 }
+function formatShortDuration(minutes) {
+  const total = Math.max(1, Math.round(Number(minutes) || 1440));
+  if (total % 1440 === 0) { const d = total / 1440; return d === 1 ? '24h' : `${d}d`; }
+  if (total % 60 === 0) { const h = total / 60; return `${h}h`; }
+  if (total > 60) return `${Math.floor(total / 60)}h ${total % 60}m`;
+  return `${total}m`;
+}
+
 function renderOwnerOverview(d){
  const owner=d.ownerSummary,sys=d.system||{},stats=d.overviewStats||{};
  const healthy=sys.database==='connected',num=v=>Number(v||0).toLocaleString();
+ const activeTab=state.filters.overviewTab||'stats';
  return `
-  <div class="v2-page-head"><div><div class="v2-eyebrow">Platform owner</div><h1>Overview</h1><p>Manage your platform, finances and delivery infrastructure.</p></div><span class="v2-status ${healthy?'ok':'warn'}"><span></span>${healthy?'Database connected':'Database status unknown'}</span></div>
+  <div class="v2-page-head"><div><div class="v2-eyebrow">Platform owner</div><h1>Overview</h1><p>Platform, finances and delivery at a glance.</p></div><span class="v2-status ${healthy?'ok':'warn'}"><span></span>${healthy?'Database connected':'Database unknown'}</span></div>
   <div class="v2-metrics">
    ${panelMetric('Platform revenue',formatRevenue(owner.revenueByCurrency),'wallet',num(owner.paymentsApplied)+' applied payments','owner_payments')}
    ${panelMetric('Tracked users',num(owner.trackedUsers),'users',num(owner.activePremium)+' active premium','users')}
    ${panelMetric('Indexed files',num(d.counts?.files),'links','Manage content','links')}
    ${panelMetric('Delivery bots',num(owner.totalDeliveryBots),'setup','Platform & creator bots','owner_bots')}
   </div>
-  <div class="v2-dashboard-grid">
-   <section class="surface v2-chart-card"><div class="surface-header"><div><h2 class="surface-title">Traffic & earnings</h2><div class="surface-meta">Platform link activity · personal wallet earnings</div></div><select id="overview-days-select" class="select" aria-label="Date range" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div><div class="surface-body">
+  <div class="segmented ui-mobile-tabs" role="tablist" aria-label="Overview sections">
+   <button type="button" class="seg-btn ${activeTab==='stats'?'active':''}" data-overview-tab="stats">Traffic</button>
+   <button type="button" class="seg-btn ${activeTab==='activity'?'active':''}" data-overview-tab="activity">Attention</button>
+   <button type="button" class="seg-btn ${activeTab==='setup'?'active':''}" data-overview-tab="setup">System &amp; Quick</button>
+  </div>
+  <div class="v2-dashboard-grid ui-tab-scope" data-active-tab="${esc(activeTab)}">
+   <section class="surface v2-chart-card ui-tab-panel" data-panel="stats"><div class="surface-header"><div><h2 class="surface-title">Traffic &amp; earnings</h2><div class="surface-meta">Platform activity · wallet earnings</div></div><select id="overview-days-select" class="select" aria-label="Date range" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div><div class="surface-body">
     <div class="v2-chart-toolbar"><div><div class="v2-eyebrow">${state.filters.overviewMetric==='earnings'?'Wallet earnings':'Link opens'}</div><div class="v2-chart-value">${state.filters.overviewMetric==='earnings'?esc(formatInrHero(stats.totalEarningsMinor)):num(stats.totalOpens)}</div></div><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>
     ${renderOverviewChart(stats,state.filters.overviewMetric)}
     <div class="v2-chart-summary"><span><strong>${num(stats.uniqueViewers)}</strong> unique viewers</span><span><strong>${num(stats.totalOpens)}</strong> opens</span></div>
    </div></section>
-   <section class="surface"><div class="surface-header"><h2 class="surface-title">Needs attention</h2></div><div class="surface-body v2-attention">
+   <section class="surface ui-tab-panel" data-panel="activity"><div class="surface-header"><h2 class="surface-title">Needs attention</h2></div><div class="surface-body v2-attention">
     <button class="v2-attention-row" data-nav="owner_withdrawals"><span class="v2-metric-icon">${NAV_ICONS.owner_withdrawals}</span><span><strong>Pending withdrawals</strong><small>Review payout requests</small></span><b>${num(owner.pendingWithdrawals)}</b><span aria-hidden="true">›</span></button>
-    <button class="v2-attention-row" data-nav="owner_delivery"><span class="v2-metric-icon">${NAV_ICONS.owner_delivery}</span><span><strong>Delivery jobs</strong><small>Inspect queue & retries</small></span><span aria-hidden="true">›</span></button>
+    <button class="v2-attention-row" data-nav="owner_delivery"><span class="v2-metric-icon">${NAV_ICONS.owner_delivery}</span><span><strong>Delivery jobs</strong><small>Inspect queue &amp; retries</small></span><span aria-hidden="true">›</span></button>
     <button class="v2-attention-row" data-nav="owner_payments"><span class="v2-metric-icon">${NAV_ICONS.owner_payments}</span><span><strong>Payment gateways</strong><small>Manage transactions</small></span><span aria-hidden="true">›</span></button>
    </div></section>
-   <section class="surface"><div class="surface-header"><h2 class="surface-title">Database & runtime</h2><button class="btn btn-sm" data-nav="owner_database">Database center ›</button></div><div class="surface-body">
+   <section class="surface ui-tab-panel" data-panel="setup"><div class="surface-header"><h2 class="surface-title">Database &amp; runtime</h2><button class="btn btn-sm" data-nav="owner_database">Database center ›</button></div><div class="surface-body">
     <div class="v2-health-row"><span>PostgreSQL · ${esc(sys.activeDatabase||'primary')}</span><span class="${healthy?'status-ok':'status-warn'}">${healthy?'Connected':esc(sys.database||'Unknown')}</span></div>
     <div class="v2-health-row"><span>Local runtime store</span><span class="status-muted">${esc(sys.runtimeStorage||'Not initialized')}</span></div>
     <div class="v2-health-row"><span>Neon Eco Mode</span><span class="${sys.ecoMode?'status-ok':'status-muted'}">${sys.ecoMode?'Enabled':'Disabled'}</span></div>
     <button class="btn btn-sm btn-primary v2-health-action" data-nav="owner_database">Manage encrypted backups</button>
    </div></section>
-   <section class="surface"><div class="surface-header"><h2 class="surface-title">Workspace</h2></div><div class="surface-body v2-quick-actions">
-    ${[['setup','Delivery setup'],['channels','Storage channels'],['shorteners','Shortener cycle'],['broadcasts','Broadcasts'],['plans','Premium plans'],['wallet','My wallet']].map(([id,label])=>`<button class="v2-quick" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span><span aria-hidden="true">›</span></button>`).join('')}
+   <section class="surface ui-tab-panel" data-panel="setup"><div class="surface-header"><h2 class="surface-title">Workspace</h2></div><div class="surface-body v2-quick-actions">
+    ${[['setup','Delivery setup'],['channels','Storage channels'],['shorteners','Shorteners'],['broadcasts','Broadcasts'],['plans','Premium plans'],['wallet','My wallet']].map(([id,label])=>`<button class="v2-quick" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span><span aria-hidden="true">›</span></button>`).join('')}
    </div></section>
   </div>
-  ${d.generatedAt?`<div class="v2-updated">Snapshot: ${esc(formatDateTime(d.generatedAt))} · Refresh for latest values</div>`:''}
+  ${d.generatedAt?`<div class="v2-updated">Updated ${esc(formatRelativeTime(d.generatedAt))}</div>`:''}
  `;
 }
 function renderOverview() {
@@ -834,30 +850,38 @@ function renderCreatorStudio(d) {
     const color=walletEvent&&amount>0?'status-ok':walletEvent&&amount<0?'status-warn':'status-muted';
     return `<div class="v2-creator-activity"><span class="v2-metric-icon">${NAV_ICONS[icon]}</span><div class="v2-activity-copy"><strong>${esc(item.title)}</strong><small>${esc(item.detail||'')}</small></div><div class="v2-activity-end">${amountText?`<strong class="${color}">${esc(amountText)}</strong>`:''}<small>${esc(formatRelativeTime(item.createdAt))}</small></div></div>`;
   }
+  const activeTab=state.filters.overviewTab||'stats';
   return `
-  <div class="v2-page-head v2-creator-head"><div><div class="v2-eyebrow">Creator Studio</div><h1>Welcome back, ${esc(name)}</h1><p>${telegram?`<a href="${esc(telegram)}" target="_blank" rel="noopener noreferrer">@${esc(botName)} ↗</a>`:'Manage your delivery bots'}</p></div><div class="page-actions">${createUrl?`<a class="btn btn-primary" href="${esc(createUrl)}" target="_blank" rel="noopener noreferrer">${NAV_ICONS.links} Create link in Telegram ↗</a>`:'<button class="btn btn-primary" data-nav="setup">Set up a bot</button>'}</div></div>
+  <div class="v2-page-head v2-creator-head"><div><div class="v2-eyebrow">Creator Studio</div><h1>Welcome back, ${esc(name)}</h1><p>${telegram?`<a href="${esc(telegram)}" target="_blank" rel="noopener noreferrer">@${esc(botName)} ↗</a>`:'Manage your delivery bots'}</p></div><div class="page-actions">${createUrl?`<a class="btn btn-primary" href="${esc(createUrl)}" target="_blank" rel="noopener noreferrer">${NAV_ICONS.links} Create link ↗</a>`:'<button class="btn btn-primary" data-nav="setup">Set up a bot</button>'}</div></div>
   <section class="v2-creator-wallet-grid">
     <div class="v2-creator-balance"><div class="v2-balance-top"><span>${NAV_ICONS.wallet} Available balance</span><span class="v2-currency">INR</span></div>
-    <strong class="v2-balance-amount">${esc(formatInrHero(available))}</strong><div class="v2-balance-bottom"><span class="${canWithdraw?'status-ok':'status-warn'}">${esc(readiness)}</span><button class="btn btn-primary" data-nav="wallet">${canWithdraw?'Withdraw':'Wallet & payout'}</button></div>
+    <strong class="v2-balance-amount">${esc(formatInrHero(available))}</strong><div class="v2-balance-bottom"><span class="${canWithdraw?'status-ok':'status-warn'}">${esc(readiness)}</span><button class="btn btn-sm btn-primary" data-nav="wallet">${canWithdraw?'Withdraw':'Wallet'}</button></div>
     <div class="v2-balance-stats"><div><small>Total earned</small><strong>${esc(formatInrHero(wallet.totalEarnedMinor))}</strong></div><div><small>Withdrawn</small><strong>${esc(formatInrHero(wallet.totalWithdrawnMinor))}</strong></div><div><small>Locked</small><strong>${esc(formatInrHero(wallet.lockedMinor))}</strong></div></div></div>
-    <div class="surface v2-stars-card"><div class="v2-balance-top"><span>${NAV_ICONS.plans} Telegram Stars</span><span class="v2-currency">XTR</span></div><div class="v2-stars-value">${n(wallet.xtrAvailableMinor)} <span>Stars</span></div><div class="v2-balance-stats"><div><small>Earned</small><strong>${n(wallet.xtrEarnedMinor)}</strong></div><div><small>Locked</small><strong>${n(wallet.xtrLockedMinor)}</strong></div></div><button class="btn btn-sm" data-nav="wallet">Wallet details ›</button></div>
+    <div class="surface v2-stars-card"><div class="v2-balance-top"><span>${NAV_ICONS.plans} Telegram Stars</span><span class="v2-currency">XTR</span></div><div class="v2-stars-value">${n(wallet.xtrAvailableMinor)} <span>Stars</span></div><div class="v2-balance-stats"><div><small>Earned</small><strong>${n(wallet.xtrEarnedMinor)}</strong></div><div><small>Locked</small><strong>${n(wallet.xtrLockedMinor)}</strong></div></div><button class="btn btn-sm" data-nav="wallet">Details ›</button></div>
   </section>
   <div class="v2-metrics v2-creator-metrics">
-    ${panelMetric('Indexed Files',n(counts.files),'links','Browse your files','links').replace('data-nav="links"','data-nav="links" data-catalog-tab="files"')}
+    ${panelMetric('Indexed Files',n(counts.files),'links','Browse files','links').replace('data-nav="links"','data-nav="links" data-catalog-tab="files"')}
     ${panelMetric('Share & paid links',n(linkTotal),'links',n(counts.paidLinks)+' paid links','links').replace('data-nav="links"','data-nav="links" data-catalog-tab="all"')}
-    ${panelMetric('Bot users',n(counts.botUsers),'users','Across your delivery bots','users')}
-    ${panelMetric('Premium members',n(counts.activePremium),'premium_members','Active subscriptions','premium_members')}
+    ${panelMetric('Bot users',n(counts.botUsers),'users','Delivery bots','users')}
+    ${panelMetric('Premium members',n(counts.activePremium),'premium_members','Active plans','premium_members')}
   </div>
-  <div class="v2-dashboard-grid v2-creator-charts">
-    <section class="surface v2-chart-card"><div class="surface-header"><div><h2 class="surface-title">Traffic &amp; earnings</h2><div class="surface-meta">UTC calendar days · INR wallet earnings</div></div><select id="overview-days-select" aria-label="Statistics timeframe" class="select" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div>
-    <div class="surface-body"><div class="v2-chart-toolbar"><div><div class="v2-eyebrow">${state.filters.overviewMetric==='earnings'?'INR earnings':'Link opens'}</div><div class="v2-chart-value">${state.filters.overviewMetric==='earnings'?esc(formatInrHero(stats.totalEarningsMinor)):n(stats.totalOpens||0)}</div></div><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>${renderOverviewChart(stats,state.filters.overviewMetric)}<div class="v2-chart-summary"><span><strong>${n(stats.uniqueViewers||0)}</strong> unique viewers</span><span><strong>${n(stats.totalOpens||0)}</strong> opens</span></div></div></section>
-    <section class="surface"><div class="surface-header"><h2 class="surface-title">Recent activity</h2></div><div class="surface-body v2-activity-list">${activity.length?activity.map(activityLine).join(''):'<div class="empty-state"><h3>No recent activity</h3><p>Files, links and wallet activity will appear here.</p></div>'}</div></section>
+  <div class="segmented ui-mobile-tabs" role="tablist" aria-label="Dashboard sections">
+    <button type="button" class="seg-btn ${activeTab==='stats'?'active':''}" data-overview-tab="stats">Traffic</button>
+    <button type="button" class="seg-btn ${activeTab==='activity'?'active':''}" data-overview-tab="activity">Activity</button>
+    <button type="button" class="seg-btn ${activeTab==='setup'?'active':''}" data-overview-tab="setup">Setup &amp; Quick</button>
   </div>
-  <div class="v2-dashboard-grid v2-creator-tools">
-    <section class="surface"><div class="surface-header"><div><h2 class="surface-title">Creator Setup Checklist</h2><div class="surface-meta">${steps.filter(s=>s.ok).length} of ${steps.length} configured or available</div></div></div><div class="surface-body">${steps.map(st=>`<button class="v2-creator-setup" data-nav="${st.id}"><span class="v2-metric-icon">${NAV_ICONS[st.id]}</span><span class="v2-activity-copy"><strong>${esc(st.name)}</strong><small>${esc(st.desc)}</small></span><span class="${st.ok?'status-ok':'status-muted'}">${esc(st.status)}</span><span aria-hidden="true">›</span></button>`).join('')}</div></section>
-    <section class="surface"><div class="surface-header"><h2 class="surface-title">Quick actions</h2></div><div class="surface-body v2-creator-quick">${[['setup','My bots'],['links','My links'],['wallet','Payouts'],['broadcasts','Broadcast'],['channels','Channels'],['plans','Premium plans']].map(([id,label])=>`<button class="v2-creator-action" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span></button>`).join('')}</div></section>
+  <div class="ui-tab-scope" data-active-tab="${esc(activeTab)}">
+    <div class="v2-dashboard-grid v2-creator-charts">
+      <section class="surface v2-chart-card ui-tab-panel" data-panel="stats"><div class="surface-header"><div><h2 class="surface-title">Traffic &amp; earnings</h2><div class="surface-meta">UTC days · INR earnings</div></div><select id="overview-days-select" aria-label="Statistics timeframe" class="select" style="width:auto"><option value="7" ${Number(stats.days)===7?'selected':''}>7 days</option><option value="30" ${Number(stats.days)===30?'selected':''}>30 days</option></select></div>
+      <div class="surface-body"><div class="v2-chart-toolbar"><div><div class="v2-eyebrow">${state.filters.overviewMetric==='earnings'?'INR earnings':'Link opens'}</div><div class="v2-chart-value">${state.filters.overviewMetric==='earnings'?esc(formatInrHero(stats.totalEarningsMinor)):n(stats.totalOpens||0)}</div></div><div class="segmented v2-chart-segments"><button class="seg-btn ${state.filters.overviewMetric==='opens'?'active':''}" data-chart-metric="opens">Opens</button><button class="seg-btn ${state.filters.overviewMetric==='earnings'?'active':''}" data-chart-metric="earnings">Earnings</button></div></div>${renderOverviewChart(stats,state.filters.overviewMetric)}<div class="v2-chart-summary"><span><strong>${n(stats.uniqueViewers||0)}</strong> unique viewers</span><span><strong>${n(stats.totalOpens||0)}</strong> opens</span></div></div></section>
+      <section class="surface ui-tab-panel" data-panel="activity"><div class="surface-header"><h2 class="surface-title">Recent activity</h2></div><div class="surface-body v2-activity-list">${activity.length?activity.slice(0,6).map(activityLine).join(''):'<div class="empty-state"><h3>No recent activity</h3><p>Files, links and wallet activity will appear here.</p></div>'}</div></section>
+    </div>
+    <div class="v2-dashboard-grid v2-creator-tools">
+      <section class="surface ui-tab-panel" data-panel="setup"><div class="surface-header"><div><h2 class="surface-title">Creator Setup Checklist</h2><div class="surface-meta">${steps.filter(s=>s.ok).length} of ${steps.length} ready</div></div></div><div class="surface-body">${steps.map(st=>`<button class="v2-creator-setup" data-nav="${st.id}"><span class="v2-metric-icon">${NAV_ICONS[st.id]}</span><span class="v2-activity-copy"><strong>${esc(st.name)}</strong><small>${esc(st.desc)}</small></span><span class="${st.ok?'status-ok':'status-muted'}">${esc(st.status)}</span><span aria-hidden="true">›</span></button>`).join('')}</div></section>
+      <section class="surface ui-tab-panel" data-panel="setup"><div class="surface-header"><h2 class="surface-title">Quick actions</h2></div><div class="surface-body v2-creator-quick">${[['setup','My bots'],['links','My links'],['wallet','Payouts'],['broadcasts','Broadcast'],['channels','Channels'],['plans','Premium']].map(([id,label])=>`<button class="v2-creator-action" data-nav="${id}">${NAV_ICONS[id]}<span>${label}</span></button>`).join('')}</div></section>
+    </div>
   </div>
-  ${d.generatedAt?`<div class="v2-updated">Snapshot: ${esc(formatDateTime(d.generatedAt))} · Refresh for latest values</div>`:''}
+  ${d.generatedAt?`<div class="v2-updated">Updated ${esc(formatRelativeTime(d.generatedAt))}</div>`:''}
   `;
 }
 
@@ -1326,6 +1350,9 @@ function renderShorteners() {
   if (state.loading && !d) return `<div class="surface">${renderSkeletonRows(4)}</div>`;
   const providers = d?.providers || [];
   const cpOn = Boolean(d?.checkpointEnabled);
+  const proxyOn = Boolean(d?.redirectProxyEnabled);
+  const proxyAvail = d?.redirectProxyAvailable !== false;
+  const proxyBase = d?.redirectProxyBaseUrl ? String(d.redirectProxyBaseUrl).replace(/^https:\/\//i, '') : '';
 
   return `
     <div class="page-header">
@@ -1345,7 +1372,12 @@ function renderShorteners() {
           <div class="surface-title">Providers (${providers.length})</div>
           <div class="surface-meta">
             Verification: <span class="${cpOn ? 'status-ok' : 'status-muted'}">${cpOn ? 'ON' : 'OFF'}</span>
+            &middot; URL Masking: <span class="${proxyOn ? 'status-ok' : 'status-muted'}">${proxyOn ? `ON (${esc(proxyBase || 'your domain')}/v/…)` : 'OFF'}</span>
+            ${!proxyAvail ? ` &middot; <span class="status-warn">Set APP_URL to enable</span>` : ''}
           </div>
+        </div>
+        <div class="surface-actions">
+          <button class="btn btn-sm" id="btn-toggle-redirect-proxy">${proxyOn ? 'Disable Mask URL' : 'Enable Mask URL'}</button>
         </div>
       </div>
 
@@ -1376,7 +1408,7 @@ function renderShorteners() {
                     <div class="mono" style="font-size:12.5px;">${esc(p.baseUrl)}</div>
                     ${p.apiEndpoint ? `<div class="cell-sub mono">${esc(p.apiEndpoint)}</div>` : ''}
                   </td>
-                  <td data-label="Duration" class="col-right mono">${p.durationMinutes} min</td>
+                  <td data-label="Duration" class="col-right mono">${esc(formatShortDuration(p.durationMinutes))}</td>
                   <td data-label="Priority" class="col-right mono">${p.priority}</td>
                   <td data-label="Health">
                     <span class="${p.lastTestStatus === 'ok' ? 'status-ok' : p.lastTestStatus === 'failed' ? 'status-danger' : 'status-muted'}">${esc(p.lastTestStatus || 'Untested')}</span>
@@ -1409,6 +1441,7 @@ function renderChannels() {
   const fsubOn = Boolean(d?.forceSubEnabled);
   const mainHandle = d?.mainBotUsername ? `@${d.mainBotUsername}` : 'the Main Bot';
 
+  const activeChTab = state.filters.channelsTab || 'storage';
   return `
     <div class="page-header">
       <div>
@@ -1417,15 +1450,20 @@ function renderChannels() {
       </div>
       <div class="page-actions">
         <button class="btn" id="btn-toggle-fsub-global">${fsubOn ? 'Force-Sub: ON' : 'Force-Sub: OFF'}</button>
-        <button class="btn" id="btn-add-fsub">Add Force-Sub Channel</button>
-        <button class="btn btn-primary" id="btn-add-storage">Add Storage Channel</button>
+        <button class="btn btn-primary" id="${activeChTab === 'fsub' ? 'btn-add-fsub' : 'btn-add-storage'}">${activeChTab === 'fsub' ? 'Add Force-Sub' : 'Add Storage'}</button>
       </div>
     </div>
 
-    <div class="surface">
+    <div class="segmented ui-mobile-tabs" role="tablist" aria-label="Channel sections" style="margin-bottom:10px;">
+      <button type="button" class="seg-btn ${activeChTab === 'storage' ? 'active' : ''}" data-channels-tab="storage">Storage (${storage.length})</button>
+      <button type="button" class="seg-btn ${activeChTab === 'fsub' ? 'active' : ''}" data-channels-tab="fsub">Force-Sub (${fsub.length})</button>
+    </div>
+
+    <div class="ui-tab-scope" data-active-tab="${esc(activeChTab)}">
+    <div class="surface ui-tab-panel" data-panel="storage">
       <div class="surface-header">
         <div class="surface-title">Storage Channels (${storage.length})</div>
-        <button type="button" class="btn btn-sm btn-primary" id="btn-add-storage-hdr">Add Storage Channel</button>
+        <button type="button" class="btn btn-sm" id="btn-add-storage-hdr">Add Storage</button>
       </div>
       ${storage.length === 0 ? `
         <div class="empty-state">
@@ -1470,13 +1508,13 @@ function renderChannels() {
       `}
     </div>
 
-    <div class="surface">
+    <div class="surface ui-tab-panel" data-panel="fsub">
       <div class="surface-header">
         <div>
           <div class="surface-title">Force-Sub Channels (${fsub.length})</div>
           <div class="surface-meta">Gate: <span class="${fsubOn ? 'status-ok' : 'status-muted'}">${fsubOn ? 'On' : 'Off'}</span></div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary" id="btn-add-fsub-hdr">Add Force-Sub Channel</button>
+        <button type="button" class="btn btn-sm" id="btn-add-fsub-hdr">Add Force-Sub</button>
       </div>
       ${fsub.length === 0 ? `
         <div class="empty-state">
@@ -1518,6 +1556,7 @@ function renderChannels() {
           </table>
         </div>
       `}
+    </div>
     </div>
   `;
 }
@@ -2984,6 +3023,8 @@ function bindWorkspaceEvents() {
 
   appEl.querySelectorAll('.v2-nav-group').forEach(el=>el.addEventListener('toggle',()=>{if(el.open)state.expandedGroups.add(el.dataset.group);else state.expandedGroups.delete(el.dataset.group);}));
   appEl.querySelectorAll('[data-chart-metric]').forEach(el=>el.addEventListener('click',()=>{state.filters.overviewMetric=el.dataset.chartMetric;render();}));
+  appEl.querySelectorAll('[data-overview-tab]').forEach(el=>el.addEventListener('click',()=>{state.filters.overviewTab=el.dataset.overviewTab;render();}));
+  appEl.querySelectorAll('[data-channels-tab]').forEach(el=>el.addEventListener('click',()=>{state.filters.channelsTab=el.dataset.channelsTab;render();}));
   document.getElementById('btn-db-backup')?.addEventListener('click',()=>openModal({title:'Create encrypted backup',bodyHtml:'<p>Start a PostgreSQL snapshot and send it to your configured private Telegram channel?</p>',submitLabel:'Start backup',onSubmit:async()=>{await api('/api/panel/owner/database/backup',{method:'POST'});toast('Backup started. Refresh to check progress.');await loadViewData('owner_database');}}));
   document.getElementById('btn-db-restore')?.addEventListener('click',()=>openModal({title:'Inspect backup manifest',bodyHtml:'<div class="field"><label for="db-file-id" class="field-label">Telegram manifest file ID</label><input id="db-file-id" class="input" name="fileId" required maxlength="1024"></div>',submitLabel:'Inspect',onSubmit:async({fileId})=>{
     const m=await api('/api/panel/owner/database/inspect',{method:'POST',body:{fileId}});
@@ -3929,6 +3970,14 @@ function bindWorkspaceEvents() {
       const next = !state.data.shorteners?.checkpointEnabled;
       await api('/api/panel/shorteners/checkpoint', { method: 'POST', body: { enabled: next } });
       toast(`Checkpoints turned ${next ? 'ON' : 'OFF'}.`);
+      await loadViewData('shorteners');
+    } catch (err) { toast(err.message, true); }
+  });
+  document.getElementById('btn-toggle-redirect-proxy')?.addEventListener('click', async () => {
+    try {
+      const next = !state.data.shorteners?.redirectProxyEnabled;
+      await api('/api/panel/shorteners/redirect-proxy', { method: 'POST', body: { enabled: next } });
+      toast(next ? 'URL masking turned ON — buttons now use your domain /v/ redirect.' : 'URL masking turned OFF.');
       await loadViewData('shorteners');
     } catch (err) { toast(err.message, true); }
   });

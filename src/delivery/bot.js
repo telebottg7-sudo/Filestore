@@ -13,7 +13,7 @@ import { recordForceSubJoinRequest } from '../access/force-sub-repository.js';
 import { upsertTelegramUser } from '../access/user-repository.js';
 import { trackDeliveryBotUser } from '../web/user-management-repository.js';
 import { postBotLog } from '../bot/log-channel.js';
-import { evaluateAccess } from '../access/access-manager.js';
+import { evaluateAccess, getRedirectProxyEnabled } from '../access/access-manager.js';
 import { getCheckpointRequirement, createCheckpointChallenge, applyVerifiedCheckpoint, DEFAULT_MIN_VERIFY_SECONDS } from '../access/checkpoint-engine.js';
 import { getPaidFileLink, requestPaidFilePurchase, hasPaidFileEntitlement } from '../paid-files/repository.js';
 import { listPremiumPlans, getPremiumPlanById } from '../premium/repository.js';
@@ -156,6 +156,7 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
       if (!botUsername) {
         try { botUsername = (await ctx.telegram.getMe())?.username; } catch {}
       }
+      const useRedirectProxy = await getRedirectProxyEnabled(pool, ownerId ?? null);
       let challenge = null;
       let lastError = null;
       for (const candidate of candidates) {
@@ -163,6 +164,7 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
           challenge = await createCheckpointChallenge(pool, config, userId, candidate, botUsername, fetch, {
             expirePrevious: false,
             ownerId: ownerId ?? null,
+            useRedirectProxy,
           });
           break;
         } catch (error) {
@@ -173,7 +175,7 @@ async function verifyFileDeliveryAccess(ctx, pool, config, logger, botInfo, user
       if (challenge) {
         ctx.state?.rememberCheckpointPayload?.(ownerId ?? null);
         const kbRows = [
-          [Markup.button.url('🔗 Verify Now', challenge.shortUrl)],
+          [Markup.button.url('🔗 Verify Now', challenge.verifyUrl || challenge.shortUrl)],
         ];
         let hasCreatorPlans = false;
         if (ownerId !== null && ownerId !== undefined) {
