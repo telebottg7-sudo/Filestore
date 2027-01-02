@@ -12,6 +12,7 @@ import {
   rejectWithdrawalRefund,
 } from '../wallet/repository.js';
 import { notifyAdminsWithdrawalRequest } from '../wallet/notifications.js';
+import { generateWithdrawalQrBuffer } from '../wallet/upi-qr.js';
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const WITHDRAW_PAGE_SIZE = 6;
@@ -80,8 +81,8 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
       `🏦 <b>Total Withdrawn:</b> ${escapeHtml(formatMoney(inr.total_withdrawn_minor, 'INR'))}`,
     ];
 
-    if (xtr && Number(xtr.total_earned_minor) > 0) {
-      lines.push(`⭐ <b>Stars Earned (XTR):</b> ${escapeHtml(xtr.total_earned_minor)} ⭐`);
+    if (xtr && (Number(xtr.total_earned_minor) > 0 || Number(xtr.available_minor) > 0)) {
+      lines.push(`⭐ <b>Stars Balance (XTR):</b> ${escapeHtml(xtr.available_minor)} ⭐ (Total earned: ${escapeHtml(xtr.total_earned_minor)} ⭐)`);
     }
 
     lines.push(
@@ -90,7 +91,7 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
       `• <b>UPI ID:</b> ${summary.settings.payout_upi_id ? `<code>${escapeHtml(summary.settings.payout_upi_id)}</code>` : '<i>Not set yet</i>'}`,
       `• <b>Min. Withdrawal:</b> ${escapeHtml(formatMoney(MIN_WITHDRAWAL_INR_MINOR, 'INR'))}`,
       '',
-      '<blockquote>ℹ️ Premium subscriptions go to the platform owner. All earnings from your paid files &amp; batches credit directly here!</blockquote>',
+      '<blockquote>ℹ️ Earnings from your paid links (/plink) and your own Creator Premium plans credit directly here (less any active platform fee if enabled by the owner).</blockquote>',
     );
 
     if (summary.recentWithdrawals.length) {
@@ -355,6 +356,9 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
     const keyboard = [];
     if (req.status === 'pending') {
       keyboard.push([
+        { text: '📲 Show Payout QR', callback_data: `cc:wd_qr:${req.id}` },
+      ]);
+      keyboard.push([
         { text: '✅ Mark Paid', callback_data: `cc:wd_ok:${req.id}` },
         { text: '✅ Paid + UTR Ref', callback_data: `cc:wd_utr:${req.id}` },
       ]);
@@ -489,6 +493,10 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
       await safeAnswer(ctx);
       return promptUpiSetup(ctx, true, true);
     }
+    const available = Number(summary.inrWallet.available_minor);
+    if (available < MIN_WITHDRAWAL_INR_MINOR) {
+      return safeAnswer(ctx, `Minimum withdrawal is ${formatMoney(MIN_WITHDRAWAL_INR_MINOR, 'INR')}.`, true);
+    }
     hooks.clearOtherSessions?.(ctx.from.id);
     setSession(ctx.from.id, { mode: 'withdraw_amount' });
     await safeAnswer(ctx);
@@ -498,11 +506,11 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
         '💸 <b>Custom Withdrawal Amount</b>',
         '━━━━━━━━━━━━━━━━━━',
         '',
-        `💵 <b>Available Balance: ${escapeHtml(formatMoney(summary.inrWallet.available_minor, 'INR'))}</b>`,
-        `🔹 <b>Minimum:</b> ${escapeHtml(formatMoney(MIN_WITHDRAWAL_INR_MINOR, 'INR'))}`,
+        `💵 <b>Available Balance: ${escapeHtml(formatMoney(available, 'INR'))}</b>`,
+        `🔹 <b>Allowed Range:</b> ${escapeHtml(formatMoney(MIN_WITHDRAWAL_INR_MINOR, 'INR'))} – ${escapeHtml(formatMoney(available, 'INR'))}`,
         `📲 <b>Destination UPI:</b> <code>${escapeHtml(summary.settings.payout_upi_id)}</code>`,
         '',
-        '✍️ Send the INR amount to withdraw (<i>example: <code>150</code> or <code>250.50</code></i>):',
+        `✍️ Send an INR amount equal to or less than <b>${escapeHtml(formatMoney(available, 'INR'))}</b> (<i>example: <code>150</code> or <code>250.50</code></i>):`,
       ].join('\n'),
       { inline_keyboard: [[{ text: '✖ Cancel', callback_data: 'cc:me' }]] },
       true,
@@ -527,13 +535,60 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
           `📲 <b>UPI ID:</b> <code>${escapeHtml(result.withdrawal.upi_id)}</code>`,
           `💵 <b>Remaining Available Balance:</b> ${escapeHtml(formatMoney(result.availableAfterMinor, 'INR'))}`,
           '',
-          '🔔 <i>The platform owner has been notified to complete your manual UPI transfer.</i>',
+          '🔔 <i>The platform owner has been notified with your prefilled UPI payout QR code.</i>',
         ].join('\n'),
-        { inline_keyboard: [[{ text: '← Back to /me', callback_data: 'cc:me' }]] },
+        {
+          inline_keyboard: [[
+            { text: '📲 View Payout QR', callback_data: `cc:me_wd_qr:${result.withdrawal.id}` },
+            { text: '← Back to /me', callback_data: 'cc:me' },
+          ]],
+        },
         true,
         true,
         HTML,
       );
+      if (typeof ctx.replyWithPhoto === 'function') {
+        try {
+          const { qrBuffer } = await generateWithdrawalQrBuffer(result.withdrawal, ctx.from);
+          await ctx.replyWithPhoto(
+            { source: qrBuffer },
+            {
+              caption: [
+                `📲 <b>Payout UPI QR · Request #${result.withdrawal.id}</b>`,
+                `💰 <b>Prefilled Amount:</b> <code>${escapeHtml(formatMoney(result.withdrawal.amount_minor, 'INR'))}</code>`,
+                `📲 <b>UPI ID:</b> <code>${escapeHtml(result.withdrawal.upi_id)}</code>`,
+              ].join('\n'),
+              parse_mode: 'HTML',
+            },
+          );
+        } catch (qrErr) {
+          logger?.warn?.({ withdrawalId: result.withdrawal.id, error: qrErr.message }, 'Creator withdrawal QR reply failed');
+        }
+      }
+    } catch (error) {
+      await safeAnswer(ctx, error.message, true);
+    }
+  });
+
+  bot.action(/^cc:me_wd_qr:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    const req = await getWithdrawalRequestById(pool, id);
+    if (!req || Number(req.user_telegram_id) !== Number(ctx.from.id)) {
+      return safeAnswer(ctx, 'Withdrawal request not found.', true);
+    }
+    try {
+      const { qrBuffer } = await generateWithdrawalQrBuffer(req, ctx.from);
+      await safeAnswer(ctx, 'Sending UPI QR...');
+      const caption = [
+        `📲 <b>Payout UPI QR · Request #${req.id}</b>`,
+        `💰 <b>Prefilled Amount:</b> <code>${escapeHtml(formatMoney(req.amount_minor, req.currency))}</code>`,
+        `📲 <b>UPI ID:</b> <code>${escapeHtml(req.upi_id)}</code>`,
+      ].join('\n');
+      if (typeof ctx.replyWithPhoto === 'function') {
+        await ctx.replyWithPhoto({ source: qrBuffer }, { caption, parse_mode: 'HTML' });
+      } else if (typeof ctx.telegram?.sendPhoto === 'function') {
+        await ctx.telegram.sendPhoto(ctx.from.id, { source: qrBuffer }, { caption, parse_mode: 'HTML' });
+      }
     } catch (error) {
       await safeAnswer(ctx, error.message, true);
     }
@@ -550,6 +605,39 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
     if (!isOwnerAdmin(ctx)) return safeAnswer(ctx, 'Restricted to platform owner/admin.', true);
     await safeAnswer(ctx);
     await showWithdrawalDetail(ctx, Number(ctx.match[1]), true);
+  });
+
+  bot.action(/^cc:wd_qr:(\d+)$/, async (ctx) => {
+    if (!isOwnerAdmin(ctx)) return safeAnswer(ctx, 'Restricted to platform owner/admin.', true);
+    const id = Number(ctx.match[1]);
+    const req = await getWithdrawalRequestById(pool, id);
+    if (!req) return safeAnswer(ctx, 'Withdrawal request not found.', true);
+    try {
+      const { qrBuffer } = await generateWithdrawalQrBuffer(req, { username: req.username, first_name: req.first_name });
+      await safeAnswer(ctx, 'Sending Payout QR...');
+      const userTag = req.username ? `@${req.username}` : `User #${req.user_telegram_id}`;
+      const caption = [
+        `💸 <b>Withdrawal #${req.id} Payout QR</b>`,
+        `👤 <b>Creator:</b> ${escapeHtml(userTag)}`,
+        `💰 <b>Prefilled Amount:</b> <code>${escapeHtml(formatMoney(req.amount_minor, req.currency))}</code>`,
+        `📲 <b>UPI ID:</b> <code>${escapeHtml(req.upi_id)}</code>`,
+      ].join('\n');
+      const replyMarkup = req.status === 'pending'
+        ? {
+            inline_keyboard: [[
+              { text: '✅ Mark Paid', callback_data: `cc:wd_ok:${req.id}` },
+              { text: '❌ Reject & Refund', callback_data: `cc:wd_rej:${req.id}` },
+            ]],
+          }
+        : undefined;
+      if (typeof ctx.replyWithPhoto === 'function') {
+        await ctx.replyWithPhoto({ source: qrBuffer }, { caption, parse_mode: 'HTML', reply_markup: replyMarkup });
+      } else if (typeof ctx.telegram?.sendPhoto === 'function') {
+        await ctx.telegram.sendPhoto(ctx.from.id, { source: qrBuffer }, { caption, parse_mode: 'HTML', reply_markup: replyMarkup });
+      }
+    } catch (error) {
+      await safeAnswer(ctx, error.message, true);
+    }
   });
 
   bot.action(/^cc:wd_ok:(\d+)$/, async (ctx) => {
@@ -625,14 +713,15 @@ export function registerWalletUi(bot, config, logger, pool, hooks = {}) {
         }
 
         if (session.mode === 'withdraw_amount') {
-          const amountMinor = parseMinorAmount(text);
+          const cleanAmt = text.replace(/^₹\s*/i, '').replace(/\s*inr$/i, '').trim();
+          const amountMinor = parseMinorAmount(cleanAmt, { label: 'Withdrawal amount' });
           const summary = await getCreatorWalletSummary(pool, ctx.from.id);
           const available = Number(summary.inrWallet.available_minor);
           if (amountMinor < MIN_WITHDRAWAL_INR_MINOR) {
             throw new Error(`Minimum withdrawal is ${formatMoney(MIN_WITHDRAWAL_INR_MINOR, 'INR')}.`);
           }
           if (amountMinor > available) {
-            throw new Error(`Insufficient balance. Available: ${formatMoney(available, 'INR')}.`);
+            throw new Error(`Insufficient balance. Available: ${formatMoney(available, 'INR')}. Enter an amount equal to or less than your available balance.`);
           }
           if (!summary.settings.payout_upi_id) {
             throw new Error('Set your payout UPI ID first.');

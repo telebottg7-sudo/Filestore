@@ -3,7 +3,6 @@ import { applyVerifiedPayment } from '../payments/fulfillment-repository.js';
 import { getOperationalHealth, formatOperationalHealth } from './operational-health.js';
 import { getCommandArgs, getCommandArgText } from '../bot/telegram-utils.js';
 import { formatMoney, parsePositiveInt } from '../utils/validation.js';
-
 export function formatPaymentReconciliation(stats) {
   return [
     '💳 Payment Reconciliation Hub',
@@ -154,6 +153,7 @@ export function registerDashboardCommands(bot, pool, logger, config = null) {
     try { await ctx.reply(formatOperationalHealth(await getOperationalHealth(pool))); }
     catch (error) { logger.error({ error: error.message }, 'Operational health query failed'); await ctx.reply('Health report unavailable. Check database connection and migrations.'); }
   });
+  bot.command('backup', async (ctx) => ctx.reply('🔐 Use /database to configure or start an encrypted channel backup.', {reply_markup:{inline_keyboard:[[{text:'Open Database Backup',callback_data:'db:menu'}]]}}));
   bot.command('dashboard', show);
   bot.command('stats', show);
   bot.command('payments', async (ctx) => {

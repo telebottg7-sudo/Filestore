@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import pg from 'pg';
 import { BackupFailure, pgFailure } from './backup-errors.js';
+import { detectBackupFormat, dumpPostgresWithNode, restorePostgresWithNode } from './backup-node.js';
 import { databaseIdentity } from './backup-config.js';
 
 // DSN goes in the child environment (not argv/logs); never forward stderr, which
@@ -29,9 +30,17 @@ export function runPgTool(program, args, url) {
     child.once('close',code=>{clearTimeout(timer);if(code===0&&!timedOut)resolve();else reject(pgFailure(program,stderr,timedOut?'timeout':'exit'));});
   });
 }
-export async function dumpPostgres(url,file) {
+export async function dumpPostgres(url,file,io={}) {
   if (!url) throw new Error('No active database configured.');
-  await runPgTool('pg_dump',['--format=custom','--compress=6','--no-owner','--no-privileges','--exclude-table=public.filestore_recovery_marker','--file',file],url);
+  const run=io.runPgTool??runPgTool;
+  const nodeDump=io.dumpPostgresWithNode??dumpPostgresWithNode;
+  try {
+    await run('pg_dump',['--format=custom','--compress=6','--no-owner','--no-privileges','--schema=public','--exclude-table=public.filestore_recovery_marker','--file',file],url);
+    return {mode:'pg_dump'};
+  } catch(error) {
+    if (error?.code==='CLIENT_MISSING' || error?.code==='ENOENT') return nodeDump(url,file);
+    throw error;
+  }
 }
 
 export async function requireRestoredStandby(pool) {
@@ -52,17 +61,23 @@ export async function restorePostgres(config, file, manifest) {
     // Refuse any user relations, routines or types, including already restored snapshots.
     const occupied = await client.query(`SELECT EXISTS(
       SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%'
+      WHERE n.nspname='public'
       AND c.relkind IN ('r','p','v','m','f','S')
       UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-      WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%'
+      WHERE n.nspname='public'
       UNION ALL SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
-      WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND t.typtype IN ('e','d')
+      WHERE n.nspname='public' AND t.typtype IN ('e','d')
     ) AS occupied`);
     if (occupied.rows[0]?.occupied !== false) throw new Error('Standby is not empty. Restore requires a fresh database; no existing data is overwritten.');
+    const format=await detectBackupFormat(file);
+    if(format==='pg_dump') {
     const database = pgToolEnvironment(config.restoreUrl).PGDATABASE;
     if (!/^[\w.-]+$/.test(database)) throw new Error('Restore refused: standby database name must contain only letters, digits, underscores, dots or hyphens.');
-    await runPgTool('pg_restore',['--single-transaction','--exit-on-error','--no-owner','--no-privileges','--dbname='+database,file],config.restoreUrl);
+    await runPgTool('pg_restore',['--single-transaction','--exit-on-error','--no-owner','--no-privileges','--schema=public','--dbname='+database,file],config.restoreUrl);
+    } else if(format==='node-pg') {
+      await restorePostgresWithNode(client,file,manifest);
+      return;
+    } else throw new Error('Restore refused: unrecognized backup archive format.');
     const tables=await client.query("SELECT to_regclass('public.users') AS users,to_regclass('public.files') AS files,to_regclass('public.payment_transactions') AS payments,to_regclass('public.schema_migrations') AS migrations");
     if (Object.values(tables.rows[0]??{}).filter(Boolean).length!==4) throw new Error('Restore did not contain the required FileStore tables; standby activation is blocked.');
     await client.query('CREATE TABLE public.filestore_recovery_marker(backup_id TEXT PRIMARY KEY, snapshot_at TIMESTAMPTZ NOT NULL, restored_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');

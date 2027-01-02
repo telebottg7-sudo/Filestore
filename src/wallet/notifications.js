@@ -1,5 +1,6 @@
 import { formatMoney } from '../utils/validation.js';
 import { escapeHtml } from '../bot/telegram-utils.js';
+import { generateWithdrawalQrBuffer } from './upi-qr.js';
 
 export async function notifyCreatorSale(telegram, creatorCredit, logger = null) {
   if (!telegram || !creatorCredit?.creatorId) return;
@@ -48,6 +49,15 @@ export async function notifyCreatorSale(telegram, creatorCredit, logger = null) 
 export async function notifyAdminsWithdrawalRequest(telegram, adminIds, withdrawal, requesterInfo = {}, logger = null) {
   if (!telegram || !Array.isArray(adminIds) || !adminIds.length || !withdrawal) return;
   const userTag = requesterInfo.username ? `@${requesterInfo.username}` : `User #${withdrawal.user_telegram_id}`;
+  let qrBuffer = null;
+  if (typeof telegram.sendPhoto === 'function') {
+    try {
+      const qr = await generateWithdrawalQrBuffer(withdrawal, requesterInfo);
+      qrBuffer = qr.qrBuffer;
+    } catch (error) {
+      logger?.warn?.({ withdrawalId: withdrawal.id, error: error.message }, 'Withdrawal QR generation failed');
+    }
+  }
   const text = [
     `💸 <b>New Withdrawal Request #${withdrawal.id}</b>`,
     '━━━━━━━━━━━━━━━━━━',
@@ -56,7 +66,9 @@ export async function notifyAdminsWithdrawalRequest(telegram, adminIds, withdraw
     `💰 <b>Amount:</b> <code>${escapeHtml(formatMoney(withdrawal.amount_minor, withdrawal.currency))}</code>`,
     `📲 <b>UPI ID:</b> <code>${escapeHtml(withdrawal.upi_id)}</code>`,
     '',
-    '📝 <i>Complete the manual UPI transfer, then tap a button below or open Control Center → 💸 Withdrawals.</i>',
+    qrBuffer
+      ? '📲 <i>Scan the UPI QR code above (amount prefilled) to pay, then tap a button below or open Control Center → 💸 Withdrawals.</i>'
+      : '📝 <i>Complete the manual UPI transfer, then tap a button below or open Control Center → 💸 Withdrawals.</i>',
   ].join('\n');
   const replyMarkup = {
     inline_keyboard: [[
@@ -68,6 +80,18 @@ export async function notifyAdminsWithdrawalRequest(telegram, adminIds, withdraw
   };
   for (const adminId of adminIds) {
     try {
+      if (qrBuffer && typeof telegram.sendPhoto === 'function') {
+        try {
+          await telegram.sendPhoto(adminId, { source: qrBuffer }, {
+            caption: text,
+            parse_mode: 'HTML',
+            reply_markup: replyMarkup,
+          });
+          continue;
+        } catch (photoError) {
+          logger?.warn?.({ adminId, withdrawalId: withdrawal.id, error: photoError.message }, 'Withdrawal QR photo send failed, falling back to text');
+        }
+      }
       await telegram.sendMessage(adminId, text, { parse_mode: 'HTML', reply_markup: replyMarkup });
     } catch (error) {
       logger?.warn?.({ adminId, withdrawalId: withdrawal.id, error: error.message }, 'Owner withdrawal notification failed');

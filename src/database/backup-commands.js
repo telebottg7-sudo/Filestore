@@ -101,7 +101,7 @@ export function registerDatabaseCommands(bot, config, service) {
     if(!s.enabled)return ctx.reply('Open /database and choose Set backup channel first.');
     if(s.busy)return ctx.reply('A database operation is already running.');
     await ctx.reply('🔐 Preparing encrypted PostgreSQL backup. The manifest will be posted in your backup channel.');
-    void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nManifest file ID:\n'+result.manifestFileId)).catch(error=>ctx.reply('❌ Backup failed\n'+(error instanceof BackupFailure?error.message:'A backup operation could not start. Check /database and retry.'))).catch(()=>{});
+    void service.backup(ctx.telegram).then(result=>ctx.reply('✅ Backup completed\nSnapshot: '+result.createdAt+'\nParts: '+result.parts+'\nFormat: '+(result.mode==='node-pg'?'Built-in Node PostgreSQL snapshot':'PostgreSQL custom dump')+'\nManifest file ID:\n'+result.manifestFileId)).catch(error=>ctx.reply('❌ Backup failed\n'+(error instanceof BackupFailure?error.message:'A backup operation could not start. Check /database and retry.'))).catch(()=>{});
   });
   bot.command('backup',doBackup);
   bot.action('db:backup',doBackup);

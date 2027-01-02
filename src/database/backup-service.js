@@ -106,7 +106,8 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         const archive=join(dir,'database.dump'), encrypted=join(dir,'database.enc');
         const createdAt=new Date().toISOString(), backupId=randomUUID();
         stage='dump';
-        await dump(config.backupUrl,archive);
+        const dumpResult=await dump(config.backupUrl,archive);
+        const mode=dumpResult?.mode==='node-pg'?'node-pg':'pg_dump';
         stage='archive';
         if ((await stat(archive)).size+36 > MAX_BACKUP_BYTES) throw new BackupFailure('ARCHIVE_LIMIT','Database backup exceeds the 1 GiB encrypted archive limit.');
         stage='encrypt';
@@ -137,7 +138,7 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         if(sent.message_id)messageIds.push(sent.message_id);
         if(!sent.document?.file_id)throw new Error('Telegram did not confirm backup manifest.');
         manifestPublished=true;
-        return {backupId,createdAt,totalBytes,parts:parts.length,manifestFileId:sent.document.file_id,messageIds,chatId:config.chatId,source:config.activeDatabase};
+        return {backupId,createdAt,totalBytes,parts:parts.length,manifestFileId:sent.document.file_id,messageIds,chatId:config.chatId,source:config.activeDatabase,mode};
       });
       lastSuccess=result.createdAt;lastError=null;
       try {
@@ -148,7 +149,7 @@ export function createBackupService(source=process.env,logger=console,io={}) {
         // retained snapshot, and never treat retention failure as a backup failure.
         for(const old of all.slice(5)) for(const id of old.messageIds) await telegram.deleteMessage(config.chatId,id).catch(()=>{});
       } catch { logger.warn?.('Backup uploaded, but its local catalog could not be updated. Keep the Telegram manifest.'); }
-      logger.info?.({parts:result.parts,bytes:result.totalBytes},'Encrypted PostgreSQL backup uploaded');
+      logger.info?.({parts:result.parts,bytes:result.totalBytes,mode:result.mode},'Encrypted PostgreSQL backup uploaded');
       return result;
     } catch(error) {
       if(!manifestPublished)for(const id of messageIds)await telegram.deleteMessage(config.chatId,id).catch(()=>{});

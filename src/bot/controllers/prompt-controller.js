@@ -21,6 +21,16 @@ export function registerPromptActions(bot, context) {
           `1️⃣ Add ${botLabel} as an Administrator in your channel (with Post Messages permission). If you use your own Delivery Bot, add it as Administrator too.`,
           '2️⃣ Then send the -100... channel ID, @username, or t.me link — OR simply forward any post from your channel right here.',
         ].join('\n');
+      } else if (action === 'force_sub_add') {
+        const botInfo = await ctx.telegram.getMe().catch(() => null);
+        const botLabel = botInfo?.username ? `@${botInfo.username}` : 'this Main Bot';
+        promptText = [
+          '🔒 Add Force-Sub Channel',
+          '',
+          `1️⃣ Add ${botLabel} as an Administrator in your channel (with "Invite Users via Link" permission enabled).`,
+          '2️⃣ Send the -100... channel ID, @username, or t.me link — OR forward any post from that channel.',
+          '💡 Add "request" after the ID (e.g. -100123 request) for Request Mode, or leave blank for Normal Mode.',
+        ].join('\n');
       } else if (action === 'delivery_bot_add' && !isOwnerAdmin(ctx)) {
         const creatorId = Number(ctx.from.id);
         const [bots, storageRows, slots] = await Promise.all([

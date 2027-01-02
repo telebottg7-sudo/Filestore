@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { parsePaidPriceInput } from '../src/bot/paid-links-ui.js';
-import { registerControlCenter, buildMainMenuKeyboard } from '../src/bot/control-center.js';
+import { registerControlCenter, buildMainMenuKeyboard, OWNER_MENU_CATEGORIES } from '../src/bot/control-center.js';
 import { registerPaidFileAdminCommands } from '../src/paid-files/admin-commands.js';
 import { registerPaidBatchAdminCommands } from '../src/paid-files/batch-admin-commands.js';
 import { createDeliveryBot } from '../src/delivery/bot.js';
@@ -250,11 +250,12 @@ test('legacy paid_link_create and batch_link_create commands and prompts are com
     assert.deepEqual(answered, { msg: 'Unknown prompt.', alert: { show_alert: true } });
   }
 
-  // Main menu includes /plink button within Telegram's 64-byte callback_data limit
+  // Main menu includes Links & Media category and Links category includes /plink within 64-byte limit
   const menuButtons = buildMainMenuKeyboard().inline_keyboard.flat();
-  const plinkBtn = menuButtons.find((b) => b.callback_data === 'cc:plink');
+  assert.ok(menuButtons.some((b) => b.callback_data === 'cc:cat:links'));
+  const plinkBtn = OWNER_MENU_CATEGORIES.links.rows.flat().find((b) => b.callback_data === 'cc:plink');
   assert.ok(plinkBtn);
-  for (const btn of menuButtons) {
+  for (const btn of [...menuButtons, ...OWNER_MENU_CATEGORIES.links.rows.flat()]) {
     assert.ok(Buffer.byteLength(btn.callback_data, 'utf8') <= 64);
   }
 });

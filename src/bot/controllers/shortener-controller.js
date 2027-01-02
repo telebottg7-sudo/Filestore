@@ -112,7 +112,7 @@ export function registerShortenerActions(bot, context) {
     await safeAnswer(ctx, `✅ Shortener #${provider.id} saved!`);
     return renderView(
       ctx,
-      `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n🔌 API Endpoint: ${provider.api_endpoint}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n🟢 Status: Enabled · 🔒 API Key: Encrypted`,
+      `✅ Shortener #${provider.id} Added!\n━━━━━━━━━━━━━━━━━━\n🏷 Name: ${provider.name}\n🌐 Base URL: ${provider.base_url}\n🔌 API Endpoint: ${provider.api_endpoint}\n⏱ Duration: ${provider.checkpoint_minutes} min · 🔢 Priority: ${provider.priority}\n${provider.is_enabled ? '🟢 Status: Enabled' : '⚪ Status: Disabled'} · 🔒 API Key: Encrypted`,
       {
         inline_keyboard: [
           [

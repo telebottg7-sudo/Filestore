@@ -118,6 +118,13 @@ export async function validateStorageChannel(ctx, channelInput, { requireUserAdm
   return chat;
 }
 
+export function normalizeForceSubMode(mode) {
+  const raw = String(mode ?? 'normal').trim().toLowerCase();
+  if (!raw || raw === 'normal' || raw === 'direct') return 'normal';
+  if (raw === 'request' || raw === 'req' || raw === 'join_request') return 'request';
+  throw new Error("Force-sub mode must be 'normal' or 'request'.");
+}
+
 export async function validateForceSubChannel(ctx, channelInput, { requireUserAdmin = false } = {}) {
   const chat = await resolveChannelChat(ctx, channelInput);
   if (chat.type !== 'channel') throw new Error('Force-subscription only supports Telegram channels.');
@@ -129,11 +136,16 @@ export async function validateForceSubChannel(ctx, channelInput, { requireUserAd
   } catch (error) {
     const msg = String(error?.message ?? '');
     if (/chat not found|forbidden|member list is inaccessible|bot is not a member|not enough rights/i.test(msg)) {
-      throw new Error(`${botLabel} must be a channel administrator to verify membership.`);
+      throw new Error(`${botLabel} must be an Administrator in this channel (with Invite Users via Link permission) before it can be added.`);
     }
     throw error;
   }
-  if (member.status !== 'administrator') throw new Error(`${botLabel} must be a channel administrator to verify membership.`);
+  if (member.status !== 'administrator') {
+    throw new Error(`${botLabel} must be an Administrator in this channel (with Invite Users via Link permission).`);
+  }
+  if (member.can_invite_users === false) {
+    throw new Error(`${botLabel} must have the "Invite Users via Link" administrator permission to generate a unique invite link.`);
+  }
   if (requireUserAdmin && ctx.from?.id) {
     try {
       const userMember = await ctx.telegram.getChatMember(chat.id, ctx.from.id);
@@ -146,6 +158,40 @@ export async function validateForceSubChannel(ctx, channelInput, { requireUserAd
     }
   }
   return chat;
+}
+
+export async function generateForceSubInviteLink(telegram, chat, mode = 'normal', { previousLink = null, allowPublicFallback = true } = {}) {
+  const safeMode = normalizeForceSubMode(mode);
+  if (!chat?.id) throw new Error('Invalid Telegram channel.');
+  if (typeof telegram?.createChatInviteLink === 'function') {
+    try {
+      const created = await telegram.createChatInviteLink(chat.id, {
+        creates_join_request: safeMode === 'request',
+        name: safeMode === 'request' ? 'FileStore Request Join' : 'FileStore Force-Sub',
+      });
+      const link = String(created?.invite_link ?? '').trim();
+      let parsed;
+      try {
+        parsed = new URL(link);
+      } catch {
+        throw new Error('Telegram returned an invalid invite link.');
+      }
+      if (parsed.protocol !== 'https:') throw new Error('Generated invite link must use HTTPS.');
+      if (previousLink && typeof telegram.revokeChatInviteLink === 'function') await telegram.revokeChatInviteLink(chat.id, previousLink).catch(() => {});
+      return parsed.toString();
+    } catch (error) {
+      const msg = String(error?.message ?? '');
+      if (/not enough rights|chat_admin_required|forbidden|can_invite_users|need administrator rights/i.test(msg)) {
+        throw new Error('Bot must be an Administrator with "Invite Users via Link" permission enabled to generate a unique invite link.');
+      }
+      throw error;
+    }
+  }
+  if (safeMode === 'normal' && allowPublicFallback) {
+    if (chat.username) return `https://t.me/${chat.username}`;
+    if (chat.invite_link) return String(chat.invite_link);
+  }
+  throw new Error('Bot cannot generate a unique invite link right now. Make sure it is Administrator with Invite Users permission.');
 }
 
 export async function inspectBotChannelAccess(telegram, pool, botUserId, ownerId = null) {

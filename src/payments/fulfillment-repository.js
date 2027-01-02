@@ -111,10 +111,15 @@ export async function applyVerifiedPayment(pool, transactionId, options = {}) {
     let result;
     let creatorCredit = null;
     if (tx.purpose === 'premium') {
-      const plan = await client.query('SELECT id,name,price_minor,currency,duration_days,owner_telegram_id FROM premium_plans WHERE id=$1 FOR UPDATE', [tx.plan_id]);
+      const plan = await client.query('SELECT id,name,price_minor,currency,duration_days,owner_telegram_id,created_by FROM premium_plans WHERE id=$1 FOR UPDATE', [tx.plan_id]);
       if (!plan.rowCount) throw new Error('Premium plan is unavailable.');
       const p = plan.rows[0];
-      const planOwnerId = p.owner_telegram_id !== undefined && p.owner_telegram_id !== null ? Number(p.owner_telegram_id) : null;
+      const rawOwnerId = p.owner_telegram_id !== undefined && p.owner_telegram_id !== null
+        ? Number(p.owner_telegram_id)
+        : (p.created_by !== undefined && p.created_by !== null && adminSet.size > 0 && !adminSet.has(Number(p.created_by))
+            ? Number(p.created_by)
+            : null);
+      const planOwnerId = Number.isSafeInteger(rawOwnerId) && rawOwnerId > 0 ? rawOwnerId : null;
       if (!priceMatchesTransaction(tx, p.price_minor, p.currency) || String(session.plan_id) !== String(tx.plan_id)) throw new Error('Paid amount does not match current Premium plan price.');
       await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [userId]);
       const active = await client.query(

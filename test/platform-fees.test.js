@@ -17,6 +17,7 @@ import { notifyCreatorSale } from '../src/wallet/notifications.js';
 import { issueOrRegenerateAccessToken } from '../src/web/token-repository.js';
 import { startHttpServer } from '../src/server.js';
 import { cacheDeletePrefix } from '../src/utils/cache.js';
+import { registerControlCenter } from '../src/bot/control-center.js';
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
 
@@ -499,4 +500,222 @@ test('Web Panel Owner can configure platform fees with strict RBAC and Creators 
   } finally {
     await new Promise((r) => server.close(r));
   }
+});
+
+test('getPlatformFeeSettings parses stringified JSON, wallet exposes XTR fields, reconcile notifies creator, and Control Center enforces owner RBAC on fees', async () => {
+  cacheDeletePrefix('platform-fee:');
+  cacheDeletePrefix('referral:');
+  const adminId = 1;
+  const creatorId = 7777;
+  const tokens = new Map();
+  let storedFeeValue = JSON.stringify({ enabled: 'true', paidLinkFeeBps: 500, premiumFeeBps: 1250 });
+  const sentMessages = [];
+  const notifyTelegram = {
+    async sendMessage(chatId, text) {
+      sentMessages.push({ chatId, text });
+    },
+  };
+
+  const txRow = {
+    id: 55,
+    user_telegram_id: '501',
+    method: 'fampay',
+    purpose: 'premium',
+    plan_id: 21,
+    file_id: null,
+    batch_link_id: null,
+    paid_link_id: null,
+    amount_minor: 10015,
+    currency: 'INR',
+    status: 'verified',
+    session_id: 955,
+  };
+
+  const query = async (sql, params = []) => {
+    const n = normSql(sql);
+    if (n === 'BEGIN' || n === 'COMMIT' || n === 'ROLLBACK') return { rows: [], rowCount: 0 };
+    if (n.includes('SELECT value FROM app_settings WHERE key = $1')) {
+      return params[0] === PLATFORM_FEE_SETTINGS_KEY
+        ? { rows: [{ value: storedFeeValue }], rowCount: 1 }
+        : { rows: [], rowCount: 0 };
+    }
+    if (n.includes('INSERT INTO app_settings')) {
+      if (params[0] === PLATFORM_FEE_SETTINGS_KEY) {
+        storedFeeValue = params[1];
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes('INSERT INTO web_access_tokens')) {
+      const uid = Number(params[0]);
+      const nowIso = new Date().toISOString();
+      tokens.set(params[1], {
+        telegram_user_id: uid,
+        token_hash: params[1],
+        token_prefix: params[2],
+        username: 'u_' + uid,
+        first_name: 'U',
+        created_at: nowIso,
+        rotated_at: nowIso,
+        last_used_at: null,
+      });
+      return { rows: [{ telegram_user_id: uid, token_prefix: params[2], created_at: nowIso, rotated_at: nowIso, last_used_at: null, is_new: true }], rowCount: 1 };
+    }
+    if (n.includes('FROM web_access_tokens t') && n.includes('t.token_hash = $1')) {
+      const row = tokens.get(params[0]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
+    if (n.includes('FROM creator_wallets WHERE user_telegram_id = $1')) {
+      return {
+        rows: [
+          { user_telegram_id: creatorId, currency: 'INR', available_minor: 8750, locked_minor: 0, total_earned_minor: 8750, total_withdrawn_minor: 0 },
+          { user_telegram_id: creatorId, currency: 'XTR', available_minor: 45, locked_minor: 5, total_earned_minor: 50, total_withdrawn_minor: 0 },
+        ],
+        rowCount: 2,
+      };
+    }
+    if (n.includes('FROM creator_payout_settings')) return { rows: [{ user_telegram_id: creatorId, payout_upi_id: 'alice@upi' }], rowCount: 1 };
+    if (n.includes('FROM wallet_ledger WHERE user_telegram_id')) return { rows: [], rowCount: 0 };
+    if (n.includes('FROM withdrawal_requests WHERE user_telegram_id')) return { rows: [], rowCount: 0 };
+    if (n.includes('SELECT token FROM referral_codes')) return { rows: [{ token: 'REFX' }], rowCount: 1 };
+    if (n.includes('FROM payment_transactions WHERE id = $1')) return { rows: [{ ...txRow }], rowCount: 1 };
+    if (n.includes('FROM payment_sessions WHERE id=$1')) {
+      return {
+        rows: [{
+          id: 955,
+          status: 'verified',
+          user_telegram_id: '501',
+          purpose: 'premium',
+          plan_id: 21,
+          file_id: null,
+          batch_link_id: null,
+          paid_link_id: null,
+          expected_amount_minor: 10015,
+          currency: 'INR',
+        }],
+        rowCount: 1,
+      };
+    }
+    if (n.includes('FROM premium_plans WHERE id=$1')) {
+      return { rows: [{ id: 21, name: 'VIP Plan', price_minor: 10000, currency: 'INR', duration_days: 30, owner_telegram_id: creatorId, created_by: creatorId }], rowCount: 1 };
+    }
+    if (n.includes('FROM premium_memberships')) return { rows: [], rowCount: 0 };
+    if (n.includes('INSERT INTO premium_memberships')) return { rows: [], rowCount: 1 };
+    if (n.includes('INSERT INTO users')) return { rows: [], rowCount: 1 };
+    if (n.includes('FROM wallet_ledger') && n.includes('payment_transaction_id = $1')) return { rows: [], rowCount: 0 };
+    if (n.includes('INSERT INTO creator_wallets')) {
+      return { rows: [{ user_telegram_id: creatorId, currency: 'INR', available_minor: Number(params[2]), total_earned_minor: Number(params[2]) }], rowCount: 1 };
+    }
+    if (n.includes('INSERT INTO wallet_ledger')) return { rows: [{ id: 1 }], rowCount: 1 };
+    if (n.includes('INSERT INTO platform_fee_ledger')) return { rows: [{ id: 1 }], rowCount: 1 };
+    if (n.includes('UPDATE payment_transactions')) {
+      txRow.status = 'applied';
+      return { rows: [], rowCount: 1 };
+    }
+    if (n.includes('UPDATE payment_sessions')) return { rows: [], rowCount: 1 };
+    if (n.includes('FROM platform_fee_ledger') && n.includes('GROUP BY currency')) return { rows: [], rowCount: 0 };
+    if (n.includes('FROM platform_fee_ledger f')) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 0 };
+  };
+  const pool = { query, connect: async () => ({ query, release() {} }) };
+
+  // 1. Stringified JSON + string boolean parsing
+  const parsed = await getPlatformFeeSettings(pool, { bypassCache: true });
+  assert.equal(parsed.enabled, true);
+  assert.equal(parsed.paidLinkFeeBps, 500);
+  assert.equal(parsed.premiumFeeBps, 1250);
+
+  // 2. Web Panel wallet XTR fields & reconcile creator notification
+  const { token: ownerToken } = await issueOrRegenerateAccessToken(pool, adminId);
+  const { token: creatorToken } = await issueOrRegenerateAccessToken(pool, creatorId);
+  const server = await startHttpServer(
+    {
+      port: 0,
+      nodeEnv: 'test',
+      database: 'connected',
+      telegram: 'connected',
+      delivery: 'connected',
+      botUsername: 'Filestore_advbot',
+      notifyTelegram,
+      pool,
+      config: { adminIds: [adminId] },
+    },
+    logger,
+  );
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const walletRes = await fetch(`${baseUrl}/api/panel/wallet`, {
+      headers: { Authorization: `Bearer ${creatorToken}` },
+    });
+    assert.equal(walletRes.status, 200);
+    const walletJson = await walletRes.json();
+    assert.equal(walletJson.wallet.availableMinor, 8750);
+    assert.equal(walletJson.wallet.xtrAvailableMinor, 45);
+    assert.equal(walletJson.wallet.xtrLockedMinor, 5);
+    assert.equal(walletJson.wallet.xtrTotalEarnedMinor, 50);
+
+    const recRes = await fetch(`${baseUrl}/api/panel/owner/payments/55/reconcile`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(recRes.status, 200);
+    const recJson = await recRes.json();
+    assert.equal(recJson.ok, true);
+    assert.equal(recJson.result.creatorCredit.amountMinor, 8750);
+    assert.equal(recJson.result.creatorCredit.feeAmountMinor, 1250);
+    // Allow microtask fire-and-forget notifyCreatorSale promise to settle
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].chatId, creatorId);
+    assert.match(sentMessages[0].text, /Platform Fee \(12\.5%\)/);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+
+  // 3. Telegram Control Center Platform Fees UI & Owner RBAC
+  const actions = new Map();
+  const textHandlers = [];
+  const bot = {
+    command() {},
+    action(pattern, fn) { actions.set(pattern, fn); },
+    on(event, fn) { if (event === 'text') textHandlers.push(fn); },
+  };
+  registerControlCenter(bot, { adminIds: [adminId], tokenEncryptionKey: '0'.repeat(64), deliveryManager: { list: async () => [] } }, logger, pool);
+
+  const creatorReplies = [];
+  const creatorAnswers = [];
+  const creatorCtx = {
+    from: { id: creatorId, first_name: 'Creator' },
+    chat: { id: creatorId, type: 'private' },
+    reply: async (t) => { creatorReplies.push(t); },
+    editMessageText: async (t) => { creatorReplies.push(t); },
+    answerCbQuery: async (t) => { creatorAnswers.push(t); },
+  };
+  await actions.get('cc:fees')(creatorCtx);
+  assert.match(String(creatorAnswers.at(-1) || creatorReplies.at(-1)), /owner|admin/i);
+
+  const ownerReplies = [];
+  const ownerCtx = {
+    from: { id: adminId, first_name: 'Owner' },
+    chat: { id: adminId, type: 'private' },
+    reply: async (t, e) => { ownerReplies.push({ t, e }); },
+    editMessageText: async (t, e) => { ownerReplies.push({ t, e }); },
+    answerCbQuery: async () => {},
+  };
+  await actions.get('cc:fees')(ownerCtx);
+  assert.match(ownerReplies.at(-1).t, /Creator Platform Fees/);
+  assert.match(ownerReplies.at(-1).t, /12\.5%/);
+
+  await actions.get('cc:fee_tog')(ownerCtx);
+  assert.match(ownerReplies.at(-1).t, /Paused \(0% charged\)/);
+
+  const promptAction = [...actions.entries()].find(([k]) => k instanceof RegExp && k.test('cc:prompt:fee_prem'))[1];
+  await promptAction({ ...ownerCtx, match: 'cc:prompt:fee_prem'.match(/^cc:prompt:([a-z_]+)$/) });
+  const textCtx = { ...ownerCtx, message: { text: '15' } };
+  for (const h of textHandlers) {
+    let nextCalled = false;
+    await h(textCtx, async () => { nextCalled = true; });
+    if (!nextCalled) break;
+  }
+  assert.match(ownerReplies.at(-1).t, /Creator Premium Plans fee updated to 15%/);
 });

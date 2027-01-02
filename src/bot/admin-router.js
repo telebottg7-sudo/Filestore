@@ -14,6 +14,7 @@ export const OWNER_COMMAND_CATEGORIES = [
       { name: 'dashboard', usage: '/admin dashboard', desc: 'Full platform KPI dashboard' },
       { name: 'stats', usage: '/admin stats', desc: 'Alias for /admin dashboard' },
       { name: 'health', usage: '/admin health', desc: 'Operational health & warning alerts' },
+      { name: 'backup', usage: '/admin backup', desc: 'Open encrypted database backup' },
     ],
   },
   {
@@ -208,7 +209,7 @@ export function formatAdminCommandsHelp(view = 'home') {
       '',
       '<i>Tap any tool or category below to run owner actions interactively — no manual typing needed.</i>',
       '',
-      '📊 <b>System, Dashboard &amp; Health</b> — 4 tools',
+      '📊 <b>System, Dashboard &amp; Health</b> — 5 tools',
       '📦 <b>Delivery Queue &amp; Auto-Delete</b> — 5 tools',
       '💎 <b>Platform Premium Plans &amp; Grants</b> — 7 tools',
       '💳 <b>Payment Gateways &amp; Reconciliation</b> — 17 tools',
@@ -276,6 +277,9 @@ export function buildAdminHelpKeyboard(view = 'home') {
         [
           { text: '📈 Stats Snapshot', callback_data: 'cc:adm_run:stats' },
           { text: '🩺 Health Check', callback_data: 'cc:health' },
+        ],
+        [
+          { text: '💾 Database Backup', callback_data: 'cc:owner_backup' },
         ],
         [
           { text: '← /admin Hub', callback_data: 'cc:admin_cmds:home' },
@@ -465,7 +469,7 @@ export function buildAdminHelpKeyboard(view = 'home') {
         { text: '💸 Withdrawals', callback_data: 'cc:wdq:pending:0' },
       ],
       [
-        { text: '📊 System (4)', callback_data: 'cc:admin_cmds:system' },
+        { text: '📊 System (5)', callback_data: 'cc:admin_cmds:system' },
         { text: '📦 Delivery (5)', callback_data: 'cc:admin_cmds:delivery' },
       ],
       [

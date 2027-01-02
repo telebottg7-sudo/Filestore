@@ -1,6 +1,6 @@
 // Payment gateway and Telegram Stars callback controller.
 export function registerGatewayActions(bot, context) {
-  const { isOwnerAdmin, denyAdminOnly, pool, enableTelegramStars, safeAnswer, showPaymentMethods, showStarsConfig, disablePaymentMethod, testTelegramStars, enableFamPay, config, showFamPayConfig, testFamPayImapConnection, maskEmail, markPaymentMethodTest } = context;
+  const { isOwnerAdmin, denyAdminOnly, pool, enableTelegramStars, safeAnswer, showPaymentMethods, showStarsConfig, disablePaymentMethod, testTelegramStars, enableFamPay, config, showFamPayConfig, testFamPayImapConnection, maskEmail, markPaymentMethodTest, getPlatformFeeSettings, setPlatformFeeSettings, showPlatformFees } = context;
   bot.action('cc:pay_en_stars', async (ctx) => {
     if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
     try {
@@ -96,5 +96,13 @@ export function registerGatewayActions(bot, context) {
     await disablePaymentMethod(pool, method, ctx.from.id);
     await safeAnswer(ctx, `${method} disabled.`);
     await showPaymentMethods(ctx, true);
+  });
+
+  bot.action('cc:fee_tog', async (ctx) => {
+    if (!isOwnerAdmin(ctx)) return denyAdminOnly(ctx);
+    const current = await getPlatformFeeSettings(pool, { bypassCache: true });
+    const next = await setPlatformFeeSettings(pool, { enabled: !current.enabled }, ctx.from.id);
+    await safeAnswer(ctx, next.enabled ? 'Platform fees enabled.' : 'Platform fees paused (0% charged).');
+    await showPlatformFees(ctx, true);
   });
 }

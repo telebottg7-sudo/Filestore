@@ -1339,4 +1339,150 @@ test('deleting links cleans up unreferenced files and /api/panel/files allows un
   clearCache();
 });
 
+test('/api/panel/shorteners persists defaults, returns durationMinutes, decrypts key on PATCH, and keeps verification_mode unverified on toggle', async () => {
+  clearCache();
+  const creatorId = 7101;
+  const tokenStore = new Map();
+  const shorteners = [];
 
+  const pool = {
+    async query(sql, params = []) {
+      const n = sql.replace(/\s+/g, ' ').trim();
+      if (n.includes('INSERT INTO users')) return { rows: [], rowCount: 1 };
+      if (n.includes('INSERT INTO web_access_tokens')) {
+        const record = {
+          telegram_user_id: Number(params[0]),
+          token_hash: params[1],
+          token_prefix: params[2],
+          username: 'creator',
+          first_name: 'Creator',
+          rotated_at: new Date(),
+          last_used_at: null,
+        };
+        tokenStore.set(record.token_hash, record);
+        return { rows: [record], rowCount: 1 };
+      }
+      if (n.includes('FROM web_access_tokens t') && n.includes('WHERE t.token_hash = $1')) {
+        const rec = tokenStore.get(params[0]);
+        return { rows: rec ? [rec] : [], rowCount: rec ? 1 : 0 };
+      }
+      if (n.startsWith('UPDATE web_access_tokens SET last_used_at')) return { rows: [], rowCount: 1 };
+      if (n.includes('FROM user_creator_settings')) {
+        return { rows: [{ checkpoint_enabled: false }], rowCount: 1 };
+      }
+      if (n.includes('FROM shortener_providers') && n.includes('ORDER BY')) {
+        const rows = shorteners.filter((p) => p.owner_telegram_id === Number(params[0]));
+        return { rows, rowCount: rows.length };
+      }
+      if (n.includes('INSERT INTO shortener_providers')) {
+        assert.ok(params[4], 'api_key_param must be populated');
+        assert.ok(params[5], 'target_url_param must be populated');
+        assert.ok(params[6], 'response_url_path must be populated');
+        assert.ok(params[7], 'response_format must be populated');
+        assert.ok(Number.isInteger(params[8]), 'checkpoint_minutes must be populated');
+        assert.equal(params[10], 'unverified');
+        assert.equal(params[11], false);
+        const row = {
+          id: shorteners.length + 1,
+          name: params[0],
+          base_url: params[1],
+          api_endpoint: params[2],
+          api_key_ciphertext: params[3],
+          api_key_param: params[4],
+          target_url_param: params[5],
+          response_url_path: params[6],
+          response_format: params[7],
+          checkpoint_minutes: params[8],
+          priority: params[9],
+          verification_mode: params[10],
+          is_enabled: params[11],
+          owner_telegram_id: params[13],
+          last_test_status: 'unknown',
+          last_test_error: null,
+        };
+        shorteners.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (n.includes('FROM shortener_providers WHERE id = $1 AND owner_telegram_id = $2')) {
+        const hit = shorteners.find((p) => p.id === Number(params[0]) && p.owner_telegram_id === Number(params[1]));
+        return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+      }
+      if (n.includes('UPDATE shortener_providers SET is_enabled = $2')) {
+        const hit = shorteners.find((p) => p.id === Number(params[0]) && p.owner_telegram_id === Number(params[2]));
+        if (!hit) return { rows: [], rowCount: 0 };
+        hit.is_enabled = params[1];
+        return { rows: [hit], rowCount: 1 };
+      }
+      if (n.includes('UPDATE shortener_providers') && n.includes('base_url = $2')) {
+        const hit = shorteners.find((p) => p.id === Number(params[0]));
+        if (!hit) return { rows: [], rowCount: 0 };
+        hit.base_url = params[1];
+        hit.api_endpoint = params[2];
+        hit.api_key_ciphertext = params[3];
+        return { rows: [hit], rowCount: 1 };
+      }
+      if (n.includes('DELETE FROM shortener_providers')) {
+        const idx = shorteners.findIndex((p) => p.id === Number(params[0]) && p.owner_telegram_id === Number(params[1]));
+        if (idx === -1) return { rows: [], rowCount: 0 };
+        const [removed] = shorteners.splice(idx, 1);
+        return { rows: [removed], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const token = (await issueOrRegenerateAccessToken(pool, creatorId, { first_name: 'Alice' })).token;
+  const server = await startHttpServer({
+    port: 0,
+    nodeEnv: 'test',
+    database: 'connected',
+    telegram: 'connected',
+    delivery: 'connected',
+    pool,
+    config: { adminIds: [1], tokenEncryptionKey: randomBytes(32).toString('base64') },
+  }, { info() {}, warn() {}, error() {} });
+
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    const createRes = await fetch(`${base}/api/panel/shorteners`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ baseUrl: 'https://shrinkme.io', apiKey: 'secret_key_123', durationMinutes: 720, priority: 20 }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.provider.durationMinutes, 720);
+    assert.equal(created.provider.isEnabled, false);
+
+    const listRes = await fetch(`${base}/api/panel/shorteners`, { headers });
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.providers[0].durationMinutes, 720);
+
+    // Updating baseUrl without resending apiKey decrypts existing key cleanly
+    const patchUrlRes = await fetch(`${base}/api/panel/shorteners/1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ baseUrl: 'https://gplinks.com' }),
+    });
+    assert.equal(patchUrlRes.status, 200);
+
+    // Enabling keeps verification_mode as 'unverified'
+    const enableRes = await fetch(`${base}/api/panel/shorteners/1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ isEnabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+    assert.equal(shorteners[0].is_enabled, true);
+    assert.equal(shorteners[0].verification_mode, 'unverified');
+
+    const delMissing = await fetch(`${base}/api/panel/shorteners/999`, { method: 'DELETE', headers });
+    assert.equal(delMissing.status, 404);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  clearCache();
+});

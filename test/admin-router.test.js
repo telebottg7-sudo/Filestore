@@ -137,7 +137,8 @@ test('Main Bot registers all 40 owner-only commands under /admin, supports inter
   // Every documented owner command must be wired into adminRouter
   const expectedCommands = OWNER_COMMAND_CATEGORIES.flatMap((c) => c.commands.map((cmd) => cmd.name)).sort();
   const registeredCommands = bot.adminRouter.listSubcommands();
-  assert.equal(expectedCommands.length, 40);
+  assert.equal(expectedCommands.length, 41);
+  assert.ok(expectedCommands.includes('backup'));
   assert.deepEqual(registeredCommands, expectedCommands);
 
   // Non-owner is blocked on /admin, subcommands, and interactive callbacks
